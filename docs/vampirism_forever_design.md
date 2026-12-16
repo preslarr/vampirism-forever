@@ -285,7 +285,7 @@ Inside the `Slayer's Guild` inspector panel, Humans can purchase permanent Gold 
 ### 3.6 Controls & Camera ("League of Legends" Feel)
 * **Camera (`IsometricCamera.gd`):**
   * Fixed yaw (`0°`), pitch `-52°`, FOV `42°`, height clamped between `18.0m` (zoomed in) and `34.0m` (zoomed out).
-  * **Pan:** `WASD` / Arrow Keys OR mouse cursor within `20px` of viewport edges (toggleable edge-pan option in settings, enabled by default).
+  * **Pan:** Arrow Keys OR mouse cursor within `20px` of viewport edges (toggleable edge-pan option in settings, enabled by default).
   * **Center/Lock:** Hold `Spacebar` to follow currently selected hero; tap `Spacebar` to snap camera; press `Y` to toggle camera lock.
   * **Zoom:** Mouse Wheel Up/Down smoothly interpolates height.
   * **Clamping:** Camera target XZ is strictly clamped inside `[8.0, 184.0]`.
@@ -765,12 +765,12 @@ var bonus_per_rank: float = 0.0
   * `res://scripts/systems/MapBlueprint.gd` (defines the exact `96x96` cell map and instantiates greybox `StaticBody3D` terrain plane, brown/dark-grey cliff boxes, green tree cylinders/cones, and Sanctum Gate walls).
   * `res://scripts/systems/GridManager.gd`
   * `res://scripts/systems/PathfindingManager.gd` (dual `AStarGrid2D` + `_smooth_path`).
-  * `res://scripts/camera/IsometricCamera.gd` (`WASD` + edge pan + wheel zoom + `Space` center + map clamping).
+  * `res://scripts/camera/IsometricCamera.gd` (Arrow Keys + edge pan + wheel zoom + `Space` center + map clamping).
   * `res://scenes/units/Unit.tscn` & `res://scripts/entities/UnitController.gd` (basic movement state, green click-indicator ring VFX, capsule mesh with forward indicator).
   * `res://scenes/main/GameWorld.tscn` & `res://scripts/systems/GameWorld.gd`.
 * **Acceptance Checklist:**
   * Running `GameWorld.tscn` renders the full `192m x 192m` map with central Blood Sanctum, 8 walled base pockets with narrow chokepoints, and tree clusters.
-  * Camera pans smoothly via `WASD` and screen edges, zooms via scroll wheel, snaps to unit on `Space`.
+  * Camera pans smoothly via Arrow Keys and screen edges, zooms via scroll wheel, snaps to unit on `Space`.
   * Right-clicking anywhere moves the unit smoothly around cliffs/trees without diagonal clipping or getting stuck.
   * Clicking on a UI stub element does NOT move the unit (`_unhandled_input` verified).
 

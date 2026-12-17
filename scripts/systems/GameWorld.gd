@@ -2,11 +2,13 @@ extends Node3D
 
 const HUMAN_SPAWN_CELL: Vector2i = Vector2i(48, 34)
 const CLICK_RAY_LENGTH: float = 400.0
+const UNIT_SCENE_PATH: String = "res://scenes/units/Unit.tscn"
 
 @onready var map_root: Node3D = $MapRoot
 @onready var grid_manager: GridManager = $Systems/GridManager
 @onready var pathfinding: PathfindingManager = $Systems/PathfindingManager
 @onready var units_root: Node3D = $Units
+@onready var unit_spawner: MultiplayerSpawner = $UnitSpawner
 @onready var vfx_root: Node3D = $VFX
 @onready var camera_rig: Node3D = $IsometricCamera
 @onready var hud_root: Control = $UI/HUD
@@ -19,18 +21,25 @@ var blueprint: MapBlueprint = MapBlueprint.new()
 func _ready() -> void:
 	_configure_environment()
 	_configure_ui()
+	_configure_spawner()
 	var cells: PackedByteArray = blueprint.build_cells()
 	var trees: Array[Vector2i] = blueprint.collect_trees(cells)
 	grid_manager.map_root = map_root
 	grid_manager.load_cells(cells, trees)
 	blueprint.spawn_greybox(map_root, cells)
 	pathfinding.setup(grid_manager)
-	_spawn_test_human()
-	if camera_rig.has_method("set_follow_target"):
-		camera_rig.call("set_follow_target", selected_unit)
+	units_root.child_entered_tree.connect(_on_unit_entered)
+	if _awaiting_handshake():
+		GameManager.rpc_client_world_ready.rpc_id(1)
+	else:
+		_spawn_test_human()
+		if camera_rig.has_method("set_follow_target"):
+			camera_rig.call("set_follow_target", selected_unit)
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _inputs_locked():
+		return
 	var mouse_button: InputEventMouseButton = event as InputEventMouseButton
 	if mouse_button == null or not mouse_button.pressed:
 		return
@@ -62,8 +71,38 @@ func _configure_ui() -> void:
 	ui_stub.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
+func _configure_spawner() -> void:
+	unit_spawner.spawn_path = NodePath("../Units")
+	unit_spawner.add_spawnable_scene(UNIT_SCENE_PATH)
+	unit_spawner.spawn_function = _spawn_unit_from_data
+
+
+func _spawn_unit_from_data(data: Variant) -> Node:
+	var info: Dictionary = data as Dictionary
+	var unit_scene: PackedScene = load(UNIT_SCENE_PATH) as PackedScene
+	var unit: UnitController = unit_scene.instantiate() as UnitController
+	var peer_id: int = int(info.get("owner_peer_id", 1))
+	unit.name = "Unit_%d" % peer_id
+	unit.role_id = str(info.get("role_id", "human"))
+	unit.owner_peer_id = peer_id
+	var spawn_pos: Vector3 = info.get("position", Vector3.ZERO)
+	unit.position = spawn_pos
+	return unit
+
+
+func _on_unit_entered(node: Node) -> void:
+	var unit: UnitController = node as UnitController
+	if unit == null:
+		return
+	unit.bind_world(grid_manager, pathfinding)
+	if unit.is_locally_owned():
+		selected_unit = unit
+		if camera_rig.has_method("set_follow_target"):
+			camera_rig.call("set_follow_target", unit)
+
+
 func _spawn_test_human() -> void:
-	var unit_scene: PackedScene = load("res://scenes/units/Unit.tscn") as PackedScene
+	var unit_scene: PackedScene = load(UNIT_SCENE_PATH) as PackedScene
 	var unit: UnitController = unit_scene.instantiate() as UnitController
 	unit.name = "TestHuman"
 	unit.role_id = "human"
@@ -76,19 +115,27 @@ func _spawn_test_human() -> void:
 
 
 func _try_select(screen_pos: Vector2) -> void:
-	var hit: Dictionary = _raycast(screen_pos, 1 | 2 | 16 | 32)
+	var hit: Dictionary = _raycast(screen_pos, 1 | 2 | 4 | 16 | 32)
 	if hit.is_empty():
 		return
 	var collider: Object = hit.get("collider")
 	var unit: UnitController = collider as UnitController
-	if unit != null:
+	if unit != null and unit.is_locally_owned():
 		selected_unit = unit
 
 
 func _issue_move(screen_pos: Vector2) -> void:
 	var world_pos: Vector3 = _world_point_from_screen(screen_pos)
 	_spawn_click_ring(world_pos)
-	if selected_unit != null:
+	_command_selected_move(world_pos)
+
+
+func _command_selected_move(world_pos: Vector3) -> void:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		return
+	if NetworkManager.has_active_peer():
+		selected_unit.rpc_cmd_move.rpc_id(1, world_pos, false)
+	else:
 		selected_unit.command_move(world_pos)
 
 
@@ -137,3 +184,13 @@ func _spawn_click_ring(world_pos: Vector3) -> void:
 	tween.tween_property(ring, "scale", Vector3(1.8, 1.0, 1.8), 0.9)
 	tween.parallel().tween_property(material, "albedo_color:a", 0.0, 0.9)
 	tween.tween_callback(ring.queue_free)
+
+
+func _awaiting_handshake() -> bool:
+	return NetworkManager.has_active_peer() and GameManager.match_state == GameManager.MatchState.LOADING
+
+
+func _inputs_locked() -> bool:
+	if not NetworkManager.has_active_peer():
+		return false
+	return GameManager.match_state == GameManager.MatchState.LOADING

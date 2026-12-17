@@ -9,4 +9,471 @@ enum MatchState {
 	MATCH_OVER = 5,
 }
 
+enum Team {
+	HUMAN = 0,
+	VAMPIRE = 1,
+}
+
+enum TeamPreference {
+	HUMAN = 0,
+	VAMPIRE = 1,
+	AUTO = 2,
+}
+
+signal lobby_updated()
+signal match_state_updated(state: int, timer: float, winner_team: int)
+
+const LOAD_TIMEOUT_SEC: float = 15.0
+const DEFAULT_HEADSTART_SEC: int = 45
+const MAP_SEED: int = 1
+const MAX_NAME_LENGTH: int = 24
+const SANCTUM_CENTER: Vector2i = Vector2i(48, 48)
+const HUMAN_SPAWN_PADS: Array[Vector2i] = [
+	Vector2i(48, 34),
+	Vector2i(48, 62),
+	Vector2i(34, 48),
+	Vector2i(62, 48),
+	Vector2i(38, 38),
+	Vector2i(58, 38),
+	Vector2i(38, 58),
+	Vector2i(58, 58),
+]
+
 var match_state: MatchState = MatchState.MAIN_MENU
+var players: Dictionary = {}
+var headstart_seconds: int = DEFAULT_HEADSTART_SEC
+var local_player_name: String = "Player"
+var local_team: int = Team.HUMAN
+var match_config: Dictionary = {}
+var ready_peers: Dictionary = {}
+var lobby_locked: bool = false
+var disconnect_message: String = ""
+var match_timer: float = 0.0
+var winner_team: int = -1
+
+var _load_timeout_left: float = 0.0
+var _spawned_match_units: bool = false
+var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+
+
+func _ready() -> void:
+	_rng.randomize()
+	NetworkManager.peer_connected.connect(_on_peer_connected)
+	NetworkManager.peer_disconnected.connect(_on_peer_disconnected)
+	NetworkManager.server_disconnected.connect(_on_server_disconnected)
+
+
+func _process(delta: float) -> void:
+	if not NetworkManager.has_active_peer() or not multiplayer.is_server():
+		return
+	if match_state != MatchState.LOADING or _spawned_match_units:
+		return
+	_load_timeout_left -= delta
+	if _load_timeout_left <= 0.0:
+		_try_begin_headstart(true)
+
+
+func prepare_host_lobby() -> void:
+	match_state = MatchState.LOBBY
+	lobby_locked = false
+	disconnect_message = ""
+	headstart_seconds = DEFAULT_HEADSTART_SEC
+	players.clear()
+	ready_peers.clear()
+	_spawned_match_units = false
+	_add_player(1, local_player_name)
+	for peer_id: int in multiplayer.get_peers():
+		_add_player(peer_id, "Player")
+	lobby_updated.emit()
+
+
+func enter_lobby_as_client() -> void:
+	match_state = MatchState.LOBBY
+	lobby_locked = false
+	disconnect_message = ""
+	players.clear()
+	lobby_updated.emit()
+	rpc_register_player.rpc_id(1, local_player_name)
+
+
+func leave_session() -> void:
+	NetworkManager.disconnect_session()
+	_reset_to_menu("")
+
+
+func consume_disconnect_message() -> String:
+	var message: String = disconnect_message
+	disconnect_message = ""
+	return message
+
+
+func is_local_host() -> bool:
+	return NetworkManager.is_hosting and multiplayer.is_server()
+
+
+func start_match() -> void:
+	if not multiplayer.is_server():
+		return
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if players.is_empty():
+		return
+	_assign_teams()
+	lobby_locked = true
+	match_config = {
+		"players": players.duplicate(true),
+		"headstart_sec": headstart_seconds,
+		"map_seed": MAP_SEED,
+	}
+	rpc_begin_loading.rpc(match_config)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_register_player(player_name: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if not players.has(sender_id):
+		_add_player(sender_id, player_name)
+	else:
+		var entry: Dictionary = players[sender_id]
+		entry["name"] = _sanitize_name(player_name)
+		players[sender_id] = entry
+	_broadcast_lobby()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_team_change(team: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if team != TeamPreference.HUMAN and team != TeamPreference.VAMPIRE and team != TeamPreference.AUTO:
+		return
+	if not players.has(sender_id):
+		return
+	var entry: Dictionary = players[sender_id]
+	entry["preference"] = team
+	players[sender_id] = entry
+	_broadcast_lobby()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_headstart_change(seconds: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != 1:
+		return
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if seconds != 30 and seconds != 45 and seconds != 60:
+		return
+	headstart_seconds = seconds
+	_broadcast_lobby()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_begin_loading(config: Dictionary) -> void:
+	match_config = config.duplicate(true)
+	players = _normalize_players(match_config.get("players", {}))
+	match_config["players"] = players
+	headstart_seconds = int(match_config.get("headstart_sec", DEFAULT_HEADSTART_SEC))
+	var local_id: int = multiplayer.get_unique_id()
+	if players.has(local_id):
+		var local_entry: Dictionary = players[local_id]
+		local_team = int(local_entry.get("team", Team.HUMAN))
+	match_state = MatchState.LOADING
+	ready_peers.clear()
+	_spawned_match_units = false
+	_load_timeout_left = LOAD_TIMEOUT_SEC
+	match_timer = float(headstart_seconds)
+	winner_team = -1
+	lobby_updated.emit()
+	get_tree().change_scene_to_file("res://scenes/main/GameWorld.tscn")
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_client_world_ready() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if match_state != MatchState.LOADING:
+		return
+	ready_peers[sender_id] = true
+	_try_begin_headstart(false)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_match_state_changed(state: int, timer: float, winner: int) -> void:
+	match_state = state as MatchState
+	match_timer = timer
+	winner_team = winner
+	match_state_updated.emit(state, timer, winner)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_lobby_state_changed(lobby_players: Dictionary, headstart_sec: int, locked: bool) -> void:
+	players = _normalize_players(lobby_players)
+	headstart_seconds = headstart_sec
+	lobby_locked = locked
+	lobby_updated.emit()
+
+
+func _broadcast_lobby() -> void:
+	rpc_lobby_state_changed.rpc(players, headstart_seconds, lobby_locked)
+
+
+func _add_player(peer_id: int, player_name: String) -> void:
+	players[peer_id] = {
+		"peer_id": peer_id,
+		"name": _sanitize_name(player_name),
+		"preference": TeamPreference.AUTO,
+		"team": -1,
+	}
+
+
+func _sanitize_name(player_name: String) -> String:
+	var cleaned: String = player_name.strip_edges()
+	if cleaned.is_empty():
+		cleaned = "Player"
+	if cleaned.length() > MAX_NAME_LENGTH:
+		cleaned = cleaned.substr(0, MAX_NAME_LENGTH)
+	return cleaned
+
+
+func _normalize_players(raw: Variant) -> Dictionary:
+	var normalized: Dictionary = {}
+	if not (raw is Dictionary):
+		return normalized
+	var source: Dictionary = raw
+	for key: Variant in source.keys():
+		var peer_id: int = int(key)
+		var entry_variant: Variant = source[key]
+		if not (entry_variant is Dictionary):
+			continue
+		var entry: Dictionary = (entry_variant as Dictionary).duplicate(true)
+		entry["peer_id"] = peer_id
+		entry["name"] = _sanitize_name(str(entry.get("name", "Player")))
+		entry["preference"] = int(entry.get("preference", TeamPreference.AUTO))
+		entry["team"] = int(entry.get("team", -1))
+		normalized[peer_id] = entry
+	return normalized
+
+
+func _assign_teams() -> void:
+	var ids: Array[int] = _sorted_peer_ids()
+	if ids.size() == 1:
+		var solo_id: int = ids[0]
+		var solo_entry: Dictionary = players[solo_id]
+		var preference: int = int(solo_entry.get("preference", TeamPreference.AUTO))
+		var solo_team: int = Team.HUMAN
+		if preference == TeamPreference.VAMPIRE:
+			solo_team = Team.VAMPIRE
+		solo_entry["team"] = solo_team
+		players[solo_id] = solo_entry
+		return
+
+	var target_vampires: int = 1
+	if ids.size() >= 6:
+		target_vampires = 2
+
+	var vampire_ids: Array[int] = []
+	var auto_ids: Array[int] = []
+	var human_ids: Array[int] = []
+	for peer_id: int in ids:
+		var entry: Dictionary = players[peer_id]
+		var preference: int = int(entry.get("preference", TeamPreference.AUTO))
+		if preference == TeamPreference.VAMPIRE:
+			vampire_ids.append(peer_id)
+		elif preference == TeamPreference.HUMAN:
+			human_ids.append(peer_id)
+		else:
+			auto_ids.append(peer_id)
+
+	_shuffle_ids(auto_ids)
+	_shuffle_ids(human_ids)
+	while vampire_ids.size() < target_vampires and (not auto_ids.is_empty() or not human_ids.is_empty()):
+		if not auto_ids.is_empty():
+			vampire_ids.append(auto_ids.pop_back())
+		else:
+			vampire_ids.append(human_ids.pop_back())
+
+	for peer_id: int in ids:
+		var entry: Dictionary = players[peer_id]
+		if vampire_ids.has(peer_id):
+			entry["team"] = Team.VAMPIRE
+		else:
+			entry["team"] = Team.HUMAN
+		players[peer_id] = entry
+
+
+func _shuffle_ids(ids: Array[int]) -> void:
+	for i: int in range(ids.size() - 1, 0, -1):
+		var j: int = _rng.randi_range(0, i)
+		var swap: int = ids[i]
+		ids[i] = ids[j]
+		ids[j] = swap
+
+
+func _sorted_peer_ids() -> Array[int]:
+	var ids: Array[int] = []
+	for key: Variant in players.keys():
+		ids.append(int(key))
+	ids.sort()
+	return ids
+
+
+func _try_begin_headstart(from_timeout: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	if match_state != MatchState.LOADING or _spawned_match_units:
+		return
+	if not from_timeout and not _all_connected_peers_ready():
+		return
+	if not _spawn_match_units():
+		return
+	_spawned_match_units = true
+	rpc_match_state_changed.rpc(MatchState.HEADSTART, float(headstart_seconds), -1)
+
+
+func _all_connected_peers_ready() -> bool:
+	var ids: Array[int] = _connected_peer_ids()
+	if ids.is_empty():
+		return false
+	for peer_id: int in ids:
+		if not ready_peers.has(peer_id):
+			return false
+	return true
+
+
+func _connected_peer_ids() -> Array[int]:
+	var ids: Array[int] = [1]
+	for peer_id: int in multiplayer.get_peers():
+		if not ids.has(peer_id):
+			ids.append(peer_id)
+	ids.sort()
+	return ids
+
+
+func _spawn_match_units() -> bool:
+	var world: Node = get_tree().current_scene
+	if world == null or not world.has_node("UnitSpawner") or not world.has_node("Systems/GridManager"):
+		return false
+	var spawner: MultiplayerSpawner = world.get_node("UnitSpawner") as MultiplayerSpawner
+	var grid: GridManager = world.get_node("Systems/GridManager") as GridManager
+	if spawner == null or grid == null:
+		return false
+
+	var human_ids: Array[int] = []
+	var vampire_ids: Array[int] = []
+	for peer_id: int in _sorted_peer_ids():
+		var entry: Dictionary = players[peer_id]
+		if int(entry.get("team", Team.HUMAN)) == Team.VAMPIRE:
+			vampire_ids.append(peer_id)
+		else:
+			human_ids.append(peer_id)
+
+	for index: int in range(human_ids.size()):
+		var pad: Vector2i = HUMAN_SPAWN_PADS[index % HUMAN_SPAWN_PADS.size()]
+		_spawn_unit(spawner, human_ids[index], "human", grid.cell_to_world(pad))
+
+	var sanctum_cells: Array[Vector2i] = _sanctum_spawn_cells(grid)
+	for index: int in range(vampire_ids.size()):
+		var cell: Vector2i = sanctum_cells[index % sanctum_cells.size()]
+		_spawn_unit(spawner, vampire_ids[index], "elder_vampire", grid.cell_to_world(cell))
+	return true
+
+
+func _spawn_unit(spawner: MultiplayerSpawner, peer_id: int, role_id: String, spawn_pos: Vector3) -> void:
+	var data: Dictionary = {
+		"owner_peer_id": peer_id,
+		"role_id": role_id,
+		"position": spawn_pos,
+	}
+	spawner.spawn(data)
+
+
+func _sanctum_spawn_cells(grid: GridManager) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	for y: int in range(GridManager.GRID_HEIGHT):
+		for x: int in range(GridManager.GRID_WIDTH):
+			var cell: Vector2i = Vector2i(x, y)
+			if grid.get_cell(cell) == GridManager.CellType.SANCTUM_FLOOR:
+				cells.append(cell)
+	cells.sort_custom(_compare_sanctum_cells)
+	if cells.is_empty():
+		cells.append(SANCTUM_CENTER)
+	return cells
+
+
+func _compare_sanctum_cells(a: Vector2i, b: Vector2i) -> bool:
+	var da: int = (a.x - SANCTUM_CENTER.x) * (a.x - SANCTUM_CENTER.x) + (a.y - SANCTUM_CENTER.y) * (a.y - SANCTUM_CENTER.y)
+	var db: int = (b.x - SANCTUM_CENTER.x) * (b.x - SANCTUM_CENTER.x) + (b.y - SANCTUM_CENTER.y) * (b.y - SANCTUM_CENTER.y)
+	if da == db:
+		if a.y == b.y:
+			return a.x < b.x
+		return a.y < b.y
+	return da < db
+
+
+func _on_peer_connected(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if match_state != MatchState.LOBBY or lobby_locked:
+		NetworkManager.disconnect_peer(peer_id)
+		return
+	if not players.has(peer_id):
+		_add_player(peer_id, "Player")
+	_broadcast_lobby()
+
+
+func _on_peer_disconnected(peer_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	if players.has(peer_id):
+		players.erase(peer_id)
+	if ready_peers.has(peer_id):
+		ready_peers.erase(peer_id)
+	if match_state == MatchState.LOBBY:
+		_broadcast_lobby()
+		return
+	_despawn_player_unit(peer_id)
+	if match_state == MatchState.LOADING:
+		_try_begin_headstart(false)
+
+
+func _despawn_player_unit(peer_id: int) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var unit: Node = world.get_node_or_null("Units/Unit_%d" % peer_id)
+	if unit != null:
+		unit.queue_free()
+
+
+func _on_server_disconnected() -> void:
+	_reset_to_menu("Host disconnected from the match")
+	get_tree().change_scene_to_file("res://scenes/main/MainMenu.tscn")
+
+
+func _reset_to_menu(message: String) -> void:
+	match_state = MatchState.MAIN_MENU
+	players.clear()
+	ready_peers.clear()
+	lobby_locked = false
+	_spawned_match_units = false
+	match_config.clear()
+	disconnect_message = message
+	lobby_updated.emit()

@@ -9,13 +9,16 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var grid_manager: GridManager = $Systems/GridManager
 @onready var pathfinding: PathfindingManager = $Systems/PathfindingManager
 @onready var building_manager: BuildingManager = $Systems/BuildingManager
+@onready var economy_manager: EconomyManager = $Systems/EconomyManager
 @onready var units_root: Node3D = $Units
 @onready var buildings_root: Node3D = $Buildings
+@onready var wards_root: Node3D = $Wards
 @onready var unit_spawner: MultiplayerSpawner = $UnitSpawner
 @onready var vfx_root: Node3D = $VFX
 @onready var camera_rig: Node3D = $IsometricCamera
 @onready var hud_root: Control = $UI/HUD
 @onready var build_menu: Control = $UI/BuildMenu
+@onready var blood_shop: Control = $UI/BloodShop
 
 var selected_unit: UnitController = null
 var selected_building: BuildingEntity = null
@@ -24,6 +27,7 @@ var blueprint: MapBlueprint = MapBlueprint.new()
 var _ghost_data_id: String = ""
 var _ghost_cell: Vector2i = Vector2i.ZERO
 var _ghost_valid: bool = false
+var _ghost_reason: String = ""
 var _ghost_root: Node3D = null
 var _ghost_mesh: MeshInstance3D = null
 
@@ -38,8 +42,11 @@ func _ready() -> void:
 	grid_manager.load_cells(cells, trees)
 	blueprint.spawn_greybox(map_root, cells)
 	pathfinding.setup(grid_manager)
-	building_manager.setup(grid_manager, buildings_root)
+	economy_manager.setup(grid_manager, building_manager, wards_root)
+	building_manager.setup(grid_manager, buildings_root, economy_manager)
 	building_manager.action_rejected.connect(_on_building_action_rejected)
+	economy_manager.action_rejected.connect(_on_building_action_rejected)
+	economy_manager.harvest_popup.connect(_on_harvest_popup)
 	_sync_sanctum_gates_to_match_state()
 	units_root.child_entered_tree.connect(_on_unit_entered)
 	GameManager.match_state_updated.connect(_on_match_state_updated)
@@ -49,11 +56,16 @@ func _ready() -> void:
 		hud_root.connect("upgrade_requested", _on_upgrade_requested)
 	if hud_root.has_signal("sell_requested"):
 		hud_root.connect("sell_requested", _on_sell_requested)
+	if blood_shop.has_method("bind_economy"):
+		blood_shop.call("bind_economy", economy_manager)
+	if blood_shop.has_signal("buy_requested"):
+		blood_shop.connect("buy_requested", _on_shop_buy_requested)
 	if _awaiting_handshake():
 		GameManager.rpc_client_world_ready.rpc_id(1)
 	else:
 		_spawn_test_human()
 		building_manager.begin_sandbox()
+		economy_manager.begin_sandbox()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
@@ -72,7 +84,7 @@ func _input(event: InputEvent) -> void:
 	if _inputs_locked():
 		return
 	if key_event.is_action_pressed("cancel") or key_event.physical_keycode == KEY_ESCAPE:
-		if not _ghost_data_id.is_empty() or _build_menu_open():
+		if not _ghost_data_id.is_empty() or _build_menu_open() or _blood_shop_open():
 			_handle_building_hotkey(key_event)
 			get_viewport().set_input_as_handled()
 
@@ -84,7 +96,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			GameManager.request_skip_headstart()
 			return
 		if key_event.physical_keycode == KEY_F7:
-			building_manager.request_debug_resources()
+			economy_manager.request_debug_resources()
 			return
 	if _inputs_locked():
 		return
@@ -105,12 +117,18 @@ func _handle_building_hotkey(key_event: InputEventKey) -> bool:
 	if key_event.is_action_pressed("toggle_build") or key_event.physical_keycode == KEY_B:
 		_toggle_build_menu()
 		return true
+	if key_event.is_action_pressed("toggle_shop") or key_event.physical_keycode == KEY_P:
+		_toggle_blood_shop()
+		return true
 	if key_event.is_action_pressed("cancel") or key_event.physical_keycode == KEY_ESCAPE:
 		if not _ghost_data_id.is_empty():
 			_cancel_ghost()
 			return true
 		if _build_menu_open():
 			_set_build_menu_open(false)
+			return true
+		if _blood_shop_open():
+			_set_blood_shop_open(false)
 			return true
 		return false
 	if key_event.is_action_pressed("stop_unit") or key_event.physical_keycode == KEY_S:
@@ -152,6 +170,8 @@ func _configure_ui() -> void:
 	hud_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	build_menu.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	build_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	blood_shop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	blood_shop.set_anchors_preset(Control.PRESET_FULL_RECT)
 
 
 func _configure_spawner() -> void:
@@ -204,7 +224,12 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 		if _ghost_valid:
 			building_manager.request_place(_ghost_data_id, _ghost_cell)
 		else:
-			_show_toast("Cannot place there")
+			if _ghost_reason.is_empty():
+				_show_toast("Cannot place there")
+			else:
+				_show_toast(_ghost_reason)
+		return
+	if _try_open_shop_from_altar(screen_pos):
 		return
 	_try_select(screen_pos)
 
@@ -218,6 +243,9 @@ func _handle_right_click(screen_pos: Vector2) -> void:
 		var building: BuildingEntity = _building_from_collider(building_hit.get("collider"))
 		if building != null and _issue_building_command(building):
 			return
+	var tree_cell: Vector2i = _tree_cell_from_screen(screen_pos)
+	if tree_cell.x >= 0 and _issue_harvest_command(tree_cell):
+		return
 	var world_pos: Vector3 = _world_point_from_screen(screen_pos)
 	_spawn_click_ring(world_pos, Color(0.15, 1.0, 0.2))
 	_command_selected_move(world_pos)
@@ -278,9 +306,60 @@ func _command_selected_stop() -> void:
 		selected_unit.command_stop()
 
 
+func _issue_harvest_command(tree_cell: Vector2i) -> bool:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		return false
+	if selected_unit.role_id != "human":
+		return false
+	if grid_manager.get_cell(tree_cell) != GridManager.CellType.TREE:
+		return false
+	_spawn_click_ring(grid_manager.cell_to_world(tree_cell), Color(0.35, 0.9, 0.3))
+	if NetworkManager.has_active_peer():
+		selected_unit.rpc_cmd_harvest_tree.rpc_id(1, tree_cell)
+	else:
+		selected_unit.command_harvest(tree_cell)
+	return true
+
+
+func _tree_cell_from_screen(screen_pos: Vector2) -> Vector2i:
+	var hit: Dictionary = _raycast(screen_pos, 16)
+	if hit.is_empty():
+		return Vector2i(-1, -1)
+	var collider: Object = hit.get("collider")
+	var node: Node = collider as Node
+	if node == null:
+		return Vector2i(-1, -1)
+	var tree_name: String = node.name
+	if tree_name.begins_with("Tree_"):
+		var parts: PackedStringArray = tree_name.split("_")
+		if parts.size() >= 3:
+			return Vector2i(int(parts[1]), int(parts[2]))
+	return grid_manager.world_to_cell(hit.get("position", Vector3.ZERO))
+
+
+func _try_open_shop_from_altar(screen_pos: Vector2) -> bool:
+	var hit: Dictionary = _raycast(screen_pos, 8)
+	if hit.is_empty():
+		return false
+	var collider: Object = hit.get("collider")
+	var node: Node = collider as Node
+	if node == null or node.name != "BloodSanctumAltar":
+		return false
+	if not _local_player_is_vampire():
+		return true
+	var unit: UnitController = economy_manager.local_vampire_unit()
+	if not economy_manager.unit_in_shop_range(unit):
+		_show_toast("Move within 14m of the Blood Sanctum to buy")
+		return true
+	_set_build_menu_open(false)
+	_set_blood_shop_open(true)
+	return true
+
+
 func _toggle_build_menu() -> void:
 	if not _local_player_is_human():
 		return
+	_set_blood_shop_open(false)
 	_set_build_menu_open(not _build_menu_open())
 
 
@@ -289,6 +368,46 @@ func _set_build_menu_open(open: bool) -> void:
 		build_menu.call("set_menu_open", open)
 	if not open:
 		_cancel_ghost()
+
+
+func _toggle_blood_shop() -> void:
+	if not _local_player_is_vampire():
+		return
+	_set_build_menu_open(false)
+	_set_blood_shop_open(not _blood_shop_open())
+
+
+func _set_blood_shop_open(open: bool) -> void:
+	if blood_shop.has_method("set_menu_open"):
+		blood_shop.call("set_menu_open", open)
+
+
+func _blood_shop_open() -> bool:
+	if blood_shop.has_method("is_menu_open"):
+		return bool(blood_shop.call("is_menu_open"))
+	return false
+
+
+func _on_shop_buy_requested(upgrade_id: String) -> void:
+	economy_manager.request_buy_shop_item(upgrade_id)
+
+
+func _on_harvest_popup(world_pos: Vector3, amount: int) -> void:
+	var label: Label3D = Label3D.new()
+	label.text = "+%d" % amount
+	label.font_size = 96
+	label.pixel_size = 0.012
+	label.modulate = Color(0.45, 1.0, 0.28)
+	label.outline_size = 16
+	label.outline_modulate = Color(0.02, 0.08, 0.02, 1.0)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.position = Vector3(world_pos.x, 3.1, world_pos.z)
+	vfx_root.add_child(label)
+	var tween: Tween = create_tween()
+	tween.tween_property(label, "position:y", 4.4, 1.0)
+	tween.parallel().tween_property(label, "modulate:a", 0.0, 1.0)
+	tween.tween_callback(label.queue_free)
 
 
 func _build_menu_open() -> bool:
@@ -312,6 +431,7 @@ func _start_ghost(data_id: String) -> void:
 func _cancel_ghost() -> void:
 	_ghost_data_id = ""
 	_ghost_valid = false
+	_ghost_reason = ""
 	if _ghost_root != null:
 		_ghost_root.visible = false
 
@@ -357,6 +477,7 @@ func _update_ghost_from_mouse() -> void:
 		peer_id = multiplayer.get_unique_id()
 	var check: Dictionary = building_manager.evaluate_placement(_ghost_data_id, _ghost_cell, peer_id)
 	_ghost_valid = bool(check.get("ok", false))
+	_ghost_reason = str(check.get("reason", ""))
 	var material: StandardMaterial3D = _ghost_mesh.material_override as StandardMaterial3D
 	if _ghost_valid:
 		material.albedo_color = Color(0.2, 0.9, 0.3, 0.45)
@@ -472,6 +593,12 @@ func _local_player_is_human() -> bool:
 	if not NetworkManager.has_active_peer():
 		return true
 	return GameManager.local_team == GameManager.Team.HUMAN
+
+
+func _local_player_is_vampire() -> bool:
+	if not NetworkManager.has_active_peer():
+		return false
+	return GameManager.local_team == GameManager.Team.VAMPIRE
 
 
 func _awaiting_handshake() -> bool:

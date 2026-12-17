@@ -4,7 +4,7 @@ signal upgrade_requested()
 signal sell_requested()
 
 const TOP_BAR_HEIGHT: float = 52.0
-const BOTTOM_BAR_HEIGHT: float = 132.0
+const BOTTOM_BAR_HEIGHT: float = 156.0
 const ABILITY_LABELS: Array[String] = ["Q", "W", "E", "R"]
 
 var selected_unit: UnitController = null
@@ -18,6 +18,7 @@ var _portrait: ColorRect = null
 var _unit_name_label: Label = null
 var _hp_bar: ProgressBar = null
 var _hp_label: Label = null
+var _stat_label: Label = null
 var _xp_row: HBoxContainer = null
 var _level_label: Label = null
 var _xp_bar: ProgressBar = null
@@ -129,6 +130,8 @@ func _build_ui() -> void:
 	unit_column.add_child(_hp_bar)
 	_hp_label = _make_label("HP —", 13)
 	unit_column.add_child(_hp_label)
+	_stat_label = _make_label("Dmg —    Spd —", 13)
+	unit_column.add_child(_stat_label)
 
 	_xp_row = HBoxContainer.new()
 	_xp_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -244,6 +247,7 @@ func _refresh_unit_panel() -> void:
 		_hp_bar.max_value = 1.0
 		_hp_bar.value = 0.0
 		_hp_label.text = "HP —"
+		_stat_label.text = "Dmg —    Spd —"
 		_xp_row.visible = false
 		return
 
@@ -258,6 +262,7 @@ func _refresh_unit_panel() -> void:
 	_hp_bar.max_value = maxf(selected_unit.max_hp, 1.0)
 	_hp_bar.value = clampf(selected_unit.hp, 0.0, selected_unit.max_hp)
 	_hp_label.text = "HP %d / %d" % [int(round(selected_unit.hp)), int(round(selected_unit.max_hp))]
+	_stat_label.text = "Dmg %d    Spd %.1f" % [int(round(selected_unit.attack_damage)), selected_unit.move_speed]
 
 	var can_level: bool = stats != null and stats.can_level
 	_xp_row.visible = can_level

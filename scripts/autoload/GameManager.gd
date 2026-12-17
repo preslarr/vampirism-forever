@@ -235,6 +235,7 @@ func rpc_client_world_ready() -> void:
 		return
 	ready_peers[sender_id] = true
 	_send_building_snapshot(sender_id)
+	_send_economy_snapshot(sender_id)
 	_try_begin_headstart(false)
 
 
@@ -379,6 +380,7 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_state_sync_left = STATE_SYNC_INTERVAL
 	_last_countdown_second = -1
 	_begin_building_match()
+	_begin_economy_match()
 	rpc_match_state_changed.rpc(MatchState.HEADSTART, float(headstart_seconds), -1)
 
 
@@ -578,6 +580,15 @@ func _begin_building_match() -> void:
 		building_manager.begin_match()
 
 
+func _begin_economy_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var economy_manager: EconomyManager = world.get_node_or_null("Systems/EconomyManager") as EconomyManager
+	if economy_manager != null:
+		economy_manager.begin_match()
+
+
 func _send_building_snapshot(peer_id: int) -> void:
 	var world: Node = get_tree().current_scene
 	if world == null:
@@ -585,6 +596,15 @@ func _send_building_snapshot(peer_id: int) -> void:
 	var building_manager: BuildingManager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
 	if building_manager != null:
 		building_manager.send_snapshot_to(peer_id)
+
+
+func _send_economy_snapshot(peer_id: int) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var economy_manager: EconomyManager = world.get_node_or_null("Systems/EconomyManager") as EconomyManager
+	if economy_manager != null:
+		economy_manager.send_snapshot_to(peer_id)
 
 
 func _open_world_sanctum_gates() -> void:

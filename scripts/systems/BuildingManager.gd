@@ -1,7 +1,6 @@
 class_name BuildingManager
 extends Node
 
-signal resources_changed(lumber: int, gold: int)
 signal action_rejected(reason: String)
 signal building_selected_invalid()
 
@@ -20,15 +19,13 @@ const REPAIR_HP_PER_LUMBER: float = 15.0
 const REPAIR_RANGE: float = 3.5
 const SELL_DAMAGE_LOCK_SEC: float = 5.0
 const CONSTRUCTION_START_RATIO: float = 0.10
-const DEBUG_RESOURCE_GRANT: int = 500
 const HP_SYNC_INTERVAL: float = 0.2
 
 var grid_manager: GridManager = null
 var buildings_root: Node3D = null
+var economy_manager: EconomyManager = null
 
 var _buildings: Dictionary = {}
-var _player_lumber: Dictionary = {}
-var _player_gold: Dictionary = {}
 var _next_building_id: int = 1
 var _repair_progress: Dictionary = {}
 var _hp_sync_left: Dictionary = {}
@@ -39,50 +36,34 @@ func _ready() -> void:
 	NetworkManager.peer_disconnected.connect(_on_peer_disconnected)
 
 
-func setup(grid: GridManager, root: Node3D) -> void:
+func setup(grid: GridManager, root: Node3D, economy: EconomyManager = null) -> void:
 	grid_manager = grid
 	buildings_root = root
+	economy_manager = economy
+	if economy_manager == null:
+		economy_manager = get_parent().get_node_or_null("EconomyManager") as EconomyManager
 
 
 func begin_match() -> void:
 	if not _is_authority():
 		return
 	_clear_all_buildings(false)
-	_player_lumber.clear()
-	_player_gold.clear()
 	_repair_progress.clear()
 	_hp_sync_left.clear()
 	_next_building_id = 1
 	_match_started = true
-	for peer_id: int in _roster_peer_ids():
-		_set_starting_resources(peer_id)
-		_sync_resources(peer_id)
 
 
 func begin_sandbox() -> void:
 	if NetworkManager.has_active_peer():
 		return
 	_match_started = true
-	_player_lumber[1] = GameManager.HUMAN_START_LUMBER
-	_player_gold[1] = GameManager.HUMAN_START_GOLD
 	GameManager.local_team = GameManager.Team.HUMAN
-	_sync_resources(1)
 
 
 func request_debug_resources() -> void:
-	if not OS.is_debug_build():
-		return
-	if not _is_authority():
-		return
-	if NetworkManager.has_active_peer() and not multiplayer.is_server():
-		return
-	var peer_id: int = 1
-	if NetworkManager.has_active_peer():
-		peer_id = multiplayer.get_unique_id()
-	_ensure_player(peer_id)
-	_player_lumber[peer_id] = int(_player_lumber[peer_id]) + DEBUG_RESOURCE_GRANT
-	_player_gold[peer_id] = int(_player_gold[peer_id]) + DEBUG_RESOURCE_GRANT
-	_sync_resources(peer_id)
+	if economy_manager != null:
+		economy_manager.request_debug_resources()
 
 
 func send_snapshot_to(peer_id: int) -> void:
@@ -109,8 +90,6 @@ func send_snapshot_to(peer_id: int) -> void:
 			int(record["invested_lumber"]),
 			int(record["invested_gold"])
 		)
-	if _player_lumber.has(peer_id):
-		rpc_owner_resources_changed.rpc_id(peer_id, int(_player_lumber[peer_id]), int(_player_gold[peer_id]))
 
 
 func get_building(building_id: int) -> BuildingEntity:
@@ -120,6 +99,13 @@ func get_building(building_id: int) -> BuildingEntity:
 	if entity == null or entity.is_queued_for_deletion():
 		return null
 	return entity
+
+
+func get_all_records() -> Array:
+	var records: Array = []
+	for building_id: Variant in _buildings.keys():
+		records.append((_buildings[building_id] as Dictionary).duplicate(true))
+	return records
 
 
 func get_record(building_id: int) -> Dictionary:
@@ -208,8 +194,7 @@ func server_repair(unit: UnitController, building_id: int, delta: float) -> bool
 	if entity.distance_to_unit(unit.global_position) > REPAIR_RANGE:
 		return false
 	var peer_id: int = unit.owner_peer_id
-	_ensure_player(peer_id)
-	if int(_player_lumber[peer_id]) <= 0 and float(_repair_progress.get(unit.owner_peer_id, 0.0)) <= 0.0:
+	if _lumber_of(peer_id) <= 0 and float(_repair_progress.get(unit.owner_peer_id, 0.0)) <= 0.0:
 		_reject(peer_id, "Not enough Lumber to repair")
 		return false
 
@@ -217,8 +202,8 @@ func server_repair(unit: UnitController, building_id: int, delta: float) -> bool
 	var repair_amount: float = minf(REPAIR_HP_PER_SEC * delta, missing)
 	var progress: float = float(_repair_progress.get(peer_id, 0.0)) + repair_amount
 	var lumber_needed: int = int(floor(progress / REPAIR_HP_PER_LUMBER))
-	if lumber_needed > int(_player_lumber[peer_id]):
-		var affordable_hp: float = float(_player_lumber[peer_id]) * REPAIR_HP_PER_LUMBER - float(_repair_progress.get(peer_id, 0.0))
+	if lumber_needed > _lumber_of(peer_id):
+		var affordable_hp: float = float(_lumber_of(peer_id)) * REPAIR_HP_PER_LUMBER - float(_repair_progress.get(peer_id, 0.0))
 		repair_amount = minf(repair_amount, maxf(affordable_hp, 0.0))
 		progress = float(_repair_progress.get(peer_id, 0.0)) + repair_amount
 		lumber_needed = int(floor(progress / REPAIR_HP_PER_LUMBER))
@@ -226,9 +211,9 @@ func server_repair(unit: UnitController, building_id: int, delta: float) -> bool
 		_reject(peer_id, "Not enough Lumber to repair")
 		return false
 	if lumber_needed > 0:
-		_player_lumber[peer_id] = int(_player_lumber[peer_id]) - lumber_needed
+		if economy_manager != null:
+			economy_manager.spend(peer_id, lumber_needed, 0)
 		progress -= float(lumber_needed) * REPAIR_HP_PER_LUMBER
-		_sync_resources(peer_id)
 	_repair_progress[peer_id] = progress
 	record["hp"] = minf(float(record["hp"]) + repair_amount, float(record["max_hp"]))
 	_buildings[building_id] = record
@@ -415,13 +400,6 @@ func rpc_building_removed(building_id: int) -> void:
 
 
 @rpc("authority", "call_local", "reliable")
-func rpc_owner_resources_changed(lumber: int, gold: int) -> void:
-	GameManager.local_lumber = lumber
-	GameManager.local_gold = gold
-	resources_changed.emit(lumber, gold)
-
-
-@rpc("authority", "call_local", "reliable")
 func rpc_action_rejected(reason: String) -> void:
 	action_rejected.emit(reason)
 
@@ -531,10 +509,8 @@ func _server_sell(peer_id: int, building_id: int) -> void:
 		return
 	var refund_lumber: int = int(floor(float(record["invested_lumber"]) * 0.5))
 	var refund_gold: int = int(floor(float(record["invested_gold"]) * 0.5))
-	_ensure_player(peer_id)
-	_player_lumber[peer_id] = int(_player_lumber[peer_id]) + refund_lumber
-	_player_gold[peer_id] = int(_player_gold[peer_id]) + refund_gold
-	_sync_resources(peer_id)
+	if economy_manager != null:
+		economy_manager.add_resources(peer_id, refund_lumber, refund_gold)
 	_release_record(record)
 	_buildings.erase(building_id)
 	var entity: BuildingEntity = get_building(building_id)
@@ -691,60 +667,34 @@ func _on_peer_disconnected(peer_id: int) -> void:
 		_repath_units_near_record(record)
 		if NetworkManager.has_active_peer():
 			rpc_building_removed.rpc(building_id)
-	_player_lumber.erase(peer_id)
-	_player_gold.erase(peer_id)
 	_repair_progress.erase(peer_id)
 
 
-func _set_starting_resources(peer_id: int) -> void:
-	if _team_for_peer(peer_id) == GameManager.Team.VAMPIRE:
-		_player_lumber[peer_id] = GameManager.VAMPIRE_START_LUMBER
-		_player_gold[peer_id] = GameManager.VAMPIRE_START_GOLD
-	else:
-		_player_lumber[peer_id] = GameManager.HUMAN_START_LUMBER
-		_player_gold[peer_id] = GameManager.HUMAN_START_GOLD
-
-
 func _spend(peer_id: int, lumber: int, gold: int) -> void:
-	_ensure_player(peer_id)
-	_player_lumber[peer_id] = int(_player_lumber[peer_id]) - lumber
-	_player_gold[peer_id] = int(_player_gold[peer_id]) - gold
-	_sync_resources(peer_id)
+	if economy_manager != null:
+		economy_manager.spend(peer_id, lumber, gold)
 
 
 func _has_resources(peer_id: int, lumber: int, gold: int) -> bool:
+	if economy_manager != null:
+		return economy_manager.has_resources(peer_id, lumber, gold)
 	return _lumber_of(peer_id) >= lumber and _gold_of(peer_id) >= gold
 
 
 func _lumber_of(peer_id: int) -> int:
+	if economy_manager != null:
+		return economy_manager.lumber_of(peer_id)
 	if not _is_authority() and NetworkManager.has_active_peer() and peer_id == multiplayer.get_unique_id():
 		return GameManager.local_lumber
-	_ensure_player(peer_id)
-	return int(_player_lumber[peer_id])
+	return GameManager.local_lumber
 
 
 func _gold_of(peer_id: int) -> int:
+	if economy_manager != null:
+		return economy_manager.gold_of(peer_id)
 	if not _is_authority() and NetworkManager.has_active_peer() and peer_id == multiplayer.get_unique_id():
 		return GameManager.local_gold
-	_ensure_player(peer_id)
-	return int(_player_gold[peer_id])
-
-
-func _ensure_player(peer_id: int) -> void:
-	if not _player_lumber.has(peer_id):
-		_set_starting_resources(peer_id)
-
-
-func _sync_resources(peer_id: int) -> void:
-	_ensure_player(peer_id)
-	var lumber: int = int(_player_lumber[peer_id])
-	var gold: int = int(_player_gold[peer_id])
-	if not NetworkManager.has_active_peer():
-		GameManager.local_lumber = lumber
-		GameManager.local_gold = gold
-		resources_changed.emit(lumber, gold)
-		return
-	rpc_owner_resources_changed.rpc_id(peer_id, lumber, gold)
+	return GameManager.local_gold
 
 
 func _reject(peer_id: int, reason: String) -> void:
@@ -804,16 +754,6 @@ func _record_or_empty(building_id: int) -> Dictionary:
 	if _buildings.has(building_id):
 		return _buildings[building_id]
 	return {}
-
-
-func _roster_peer_ids() -> Array[int]:
-	var ids: Array[int] = []
-	for key: Variant in GameManager.players.keys():
-		ids.append(int(key))
-	if ids.is_empty():
-		ids.append(1)
-	ids.sort()
-	return ids
 
 
 func _team_for_peer(peer_id: int) -> int:

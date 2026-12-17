@@ -50,8 +50,8 @@ func _build_ui() -> void:
 	_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	_panel.offset_left = -420.0
 	_panel.offset_right = 420.0
-	_panel.offset_top = -250.0
-	_panel.offset_bottom = -144.0
+	_panel.offset_top = -274.0
+	_panel.offset_bottom = -168.0
 	var style: StyleBoxFlat = StyleBoxFlat.new()
 	style.bg_color = Color(0.08, 0.07, 0.09, 0.94)
 	style.content_margin_left = 10.0

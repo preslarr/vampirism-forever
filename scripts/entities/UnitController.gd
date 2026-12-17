@@ -21,6 +21,7 @@ var team: int = 0
 var hp: float = 150.0
 var max_hp: float = 150.0
 var level: int = 1
+var xp: float = 0.0
 var anim_state: int = 0
 var buff_flags: int = 0
 var net_pos: Vector3 = Vector3.ZERO

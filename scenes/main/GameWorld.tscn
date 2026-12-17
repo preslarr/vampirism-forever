@@ -1,9 +1,10 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://scripts/systems/GameWorld.gd" id="1"]
 [ext_resource type="Script" path="res://scripts/camera/IsometricCamera.gd" id="2"]
 [ext_resource type="Script" path="res://scripts/systems/GridManager.gd" id="3"]
 [ext_resource type="Script" path="res://scripts/systems/PathfindingManager.gd" id="4"]
+[ext_resource type="PackedScene" path="res://scenes/ui/HUD.tscn" id="5"]
 
 [node name="GameWorld" type="Node3D"]
 script = ExtResource("1")
@@ -49,15 +50,4 @@ script = ExtResource("4")
 
 [node name="UI" type="CanvasLayer" parent="."]
 
-[node name="HUD" type="Control" parent="UI"]
-mouse_filter = 2
-anchor_right = 1.0
-anchor_bottom = 1.0
-
-[node name="UiStub" type="Button" parent="UI/HUD"]
-mouse_filter = 0
-offset_left = 16.0
-offset_top = 16.0
-offset_right = 156.0
-offset_bottom = 56.0
-text = "UI Stub"
+[node name="HUD" parent="UI" instance=ExtResource("5")]

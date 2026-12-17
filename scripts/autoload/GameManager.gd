@@ -22,11 +22,17 @@ enum TeamPreference {
 
 signal lobby_updated()
 signal match_state_updated(state: int, timer: float, winner_team: int)
+signal headstart_countdown(seconds_left: int)
 
 const LOAD_TIMEOUT_SEC: float = 15.0
 const DEFAULT_HEADSTART_SEC: int = 45
 const MAP_SEED: int = 1
 const MAX_NAME_LENGTH: int = 24
+const STATE_SYNC_INTERVAL: float = 1.0
+const HUMAN_START_LUMBER: int = 50
+const HUMAN_START_GOLD: int = 0
+const VAMPIRE_START_LUMBER: int = 0
+const VAMPIRE_START_GOLD: int = 0
 const SANCTUM_CENTER: Vector2i = Vector2i(48, 48)
 const HUMAN_SPAWN_PADS: Array[Vector2i] = [
 	Vector2i(48, 34),
@@ -50,9 +56,13 @@ var lobby_locked: bool = false
 var disconnect_message: String = ""
 var match_timer: float = 0.0
 var winner_team: int = -1
+var local_lumber: int = 0
+var local_gold: int = 0
 
 var _load_timeout_left: float = 0.0
 var _spawned_match_units: bool = false
+var _state_sync_left: float = 0.0
+var _last_countdown_second: int = -1
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 
@@ -64,13 +74,22 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if not NetworkManager.has_active_peer():
+		return
+	if multiplayer.is_server():
+		_server_process(delta)
+		return
+	_tick_client_clock(delta)
+
+
+func request_skip_headstart() -> void:
+	if not OS.is_debug_build():
+		return
 	if not NetworkManager.has_active_peer() or not multiplayer.is_server():
 		return
-	if match_state != MatchState.LOADING or _spawned_match_units:
+	if match_state != MatchState.HEADSTART:
 		return
-	_load_timeout_left -= delta
-	if _load_timeout_left <= 0.0:
-		_try_begin_headstart(true)
+	_begin_hunt()
 
 
 func prepare_host_lobby() -> void:
@@ -196,8 +215,11 @@ func rpc_begin_loading(config: Dictionary) -> void:
 	ready_peers.clear()
 	_spawned_match_units = false
 	_load_timeout_left = LOAD_TIMEOUT_SEC
+	_state_sync_left = STATE_SYNC_INTERVAL
+	_last_countdown_second = -1
 	match_timer = float(headstart_seconds)
 	winner_team = -1
+	_apply_starting_resources()
 	lobby_updated.emit()
 	get_tree().change_scene_to_file("res://scenes/main/GameWorld.tscn")
 
@@ -217,9 +239,17 @@ func rpc_client_world_ready() -> void:
 
 @rpc("authority", "call_local", "reliable")
 func rpc_match_state_changed(state: int, timer: float, winner: int) -> void:
+	var previous_state: MatchState = match_state
 	match_state = state as MatchState
 	match_timer = timer
 	winner_team = winner
+	if match_state == MatchState.HEADSTART:
+		_apply_starting_resources()
+		if previous_state != MatchState.HEADSTART:
+			_last_countdown_second = -1
+		_maybe_emit_countdown()
+	if match_state == MatchState.HUNT or match_state == MatchState.MATCH_OVER:
+		_open_world_sanctum_gates()
 	match_state_updated.emit(state, timer, winner)
 
 
@@ -345,6 +375,8 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	if not _spawn_match_units():
 		return
 	_spawned_match_units = true
+	_state_sync_left = STATE_SYNC_INTERVAL
+	_last_countdown_second = -1
 	rpc_match_state_changed.rpc(MatchState.HEADSTART, float(headstart_seconds), -1)
 
 
@@ -468,12 +500,95 @@ func _on_server_disconnected() -> void:
 	get_tree().change_scene_to_file("res://scenes/main/MainMenu.tscn")
 
 
+func _server_process(delta: float) -> void:
+	if match_state == MatchState.LOADING and not _spawned_match_units:
+		_load_timeout_left -= delta
+		if _load_timeout_left <= 0.0:
+			_try_begin_headstart(true)
+		return
+	if match_state == MatchState.HEADSTART:
+		match_timer = maxf(match_timer - delta, 0.0)
+		_maybe_emit_countdown()
+		_state_sync_left -= delta
+		if match_timer <= 0.0:
+			_begin_hunt()
+		elif _state_sync_left <= 0.0:
+			_broadcast_match_state()
+		return
+	if match_state == MatchState.HUNT:
+		match_timer += delta
+		_state_sync_left -= delta
+		if _state_sync_left <= 0.0:
+			_broadcast_match_state()
+
+
+func _tick_client_clock(delta: float) -> void:
+	if match_state == MatchState.HEADSTART:
+		match_timer = maxf(match_timer - delta, 0.0)
+		_maybe_emit_countdown()
+	elif match_state == MatchState.HUNT:
+		match_timer += delta
+
+
+func _begin_hunt() -> void:
+	if not multiplayer.is_server():
+		return
+	if match_state != MatchState.HEADSTART:
+		return
+	_open_world_sanctum_gates()
+	match_timer = 0.0
+	_state_sync_left = STATE_SYNC_INTERVAL
+	rpc_match_state_changed.rpc(MatchState.HUNT, 0.0, -1)
+
+
+func _broadcast_match_state() -> void:
+	_state_sync_left = STATE_SYNC_INTERVAL
+	rpc_match_state_changed.rpc(match_state, match_timer, winner_team)
+
+
+func _maybe_emit_countdown() -> void:
+	if match_state != MatchState.HEADSTART:
+		return
+	var seconds_left: int = int(ceil(match_timer))
+	if seconds_left < 1 or seconds_left > 5:
+		return
+	if seconds_left == _last_countdown_second:
+		return
+	_last_countdown_second = seconds_left
+	headstart_countdown.emit(seconds_left)
+
+
+func _apply_starting_resources() -> void:
+	if local_team == Team.VAMPIRE:
+		local_lumber = VAMPIRE_START_LUMBER
+		local_gold = VAMPIRE_START_GOLD
+	else:
+		local_lumber = HUMAN_START_LUMBER
+		local_gold = HUMAN_START_GOLD
+
+
+func _open_world_sanctum_gates() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var grid: GridManager = world.get_node_or_null("Systems/GridManager") as GridManager
+	if grid == null:
+		return
+	grid.open_sanctum_gates()
+
+
 func _reset_to_menu(message: String) -> void:
 	match_state = MatchState.MAIN_MENU
 	players.clear()
 	ready_peers.clear()
 	lobby_locked = false
 	_spawned_match_units = false
+	_state_sync_left = 0.0
+	_last_countdown_second = -1
+	match_timer = 0.0
+	winner_team = -1
+	local_lumber = 0
+	local_gold = 0
 	match_config.clear()
 	disconnect_message = message
 	lobby_updated.emit()

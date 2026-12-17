@@ -20,6 +20,9 @@ const REPAIR_RANGE: float = 3.5
 const SELL_DAMAGE_LOCK_SEC: float = 5.0
 const CONSTRUCTION_START_RATIO: float = 0.10
 const HP_SYNC_INTERVAL: float = 0.2
+const SLAYER_RECRUIT_LUMBER: int = 100
+const SLAYER_RECRUIT_GOLD: int = 75
+const SLAYER_RECRUIT_CD_SEC: float = 30.0
 
 var grid_manager: GridManager = null
 var buildings_root: Node3D = null
@@ -29,6 +32,7 @@ var _buildings: Dictionary = {}
 var _next_building_id: int = 1
 var _repair_progress: Dictionary = {}
 var _hp_sync_left: Dictionary = {}
+var _slayer_recruit_ready_at: Dictionary = {}
 var _match_started: bool = false
 
 
@@ -50,6 +54,7 @@ func begin_match() -> void:
 	_clear_all_buildings(false)
 	_repair_progress.clear()
 	_hp_sync_left.clear()
+	_slayer_recruit_ready_at.clear()
 	_next_building_id = 1
 	_match_started = true
 
@@ -114,6 +119,9 @@ func server_apply_combat_damage(
 ) -> Dictionary:
 	if not _is_authority():
 		return {"missing": true, "destroyed": false}
+	var ability_manager: AbilityManager = _ability_manager()
+	if ability_manager != null and ability_manager.is_building_invulnerable(building_id):
+		return {"missing": false, "destroyed": false, "hp": float(_record_or_empty(building_id).get("hp", 0.0))}
 	var record: Dictionary = _record_or_empty(building_id)
 	if record.is_empty():
 		return {"missing": true, "destroyed": false}
@@ -231,6 +239,30 @@ func request_sell(building_id: int) -> void:
 		_server_sell(1, building_id)
 
 
+func request_recruit_slayer(guild_id: int) -> void:
+	if NetworkManager.has_active_peer():
+		rpc_request_recruit_slayer.rpc_id(1, guild_id)
+	else:
+		_server_recruit_slayer(1, guild_id)
+
+
+func server_ability_heal(building_id: int, amount: float) -> void:
+	if not _is_authority() or amount <= 0.0:
+		return
+	var record: Dictionary = _record_or_empty(building_id)
+	if record.is_empty():
+		return
+	record["hp"] = minf(float(record["hp"]) + amount, float(record["max_hp"]))
+	_buildings[building_id] = record
+	_apply_record_to_entity(record)
+	_queue_hp_sync(building_id, 0.0)
+
+
+func slayer_recruit_ready(peer_id: int) -> bool:
+	var ready_at: float = float(_slayer_recruit_ready_at.get(peer_id, 0.0))
+	return Time.get_ticks_msec() / 1000.0 >= ready_at
+
+
 func server_repair(unit: UnitController, building_id: int, delta: float) -> bool:
 	if not _is_authority() or unit == null:
 		return false
@@ -254,7 +286,11 @@ func server_repair(unit: UnitController, building_id: int, delta: float) -> bool
 		return false
 
 	var missing: float = float(record["max_hp"]) - float(record["hp"])
-	var repair_amount: float = minf(REPAIR_HP_PER_SEC * delta, missing)
+	var repair_mult: float = 1.0
+	var ability_manager: AbilityManager = _ability_manager()
+	if ability_manager != null:
+		repair_mult = ability_manager.repair_rate_multiplier(building_id)
+	var repair_amount: float = minf(REPAIR_HP_PER_SEC * repair_mult * delta, missing)
 	var progress: float = float(_repair_progress.get(peer_id, 0.0)) + repair_amount
 	var lumber_needed: int = int(floor(progress / REPAIR_HP_PER_LUMBER))
 	if lumber_needed > _lumber_of(peer_id):
@@ -336,6 +372,16 @@ func rpc_request_sell_building(building_id: int) -> void:
 	if sender_id == 0:
 		sender_id = 1
 	_server_sell(sender_id, building_id)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_recruit_slayer(guild_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	_server_recruit_slayer(sender_id, guild_id)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -551,6 +597,55 @@ func _server_upgrade(peer_id: int, building_id: int) -> void:
 		rpc_building_upgrade_started.rpc(building_id, data.upgrade_time)
 
 
+func _server_recruit_slayer(peer_id: int, guild_id: int) -> void:
+	if not _match_allows_actions():
+		_reject(peer_id, "Recruiting is locked during this match phase")
+		return
+	if _team_for_peer(peer_id) != GameManager.Team.HUMAN:
+		_reject(peer_id, "Only Humans can recruit a Vampire Slayer")
+		return
+	var record: Dictionary = _record_or_empty(guild_id)
+	if record.is_empty():
+		_reject(peer_id, "Slayer's Guild not found")
+		return
+	if int(record["owner_peer_id"]) != peer_id:
+		_reject(peer_id, "You do not own that Slayer's Guild")
+		return
+	if str(record["data_id"]) != "slayer_guild":
+		_reject(peer_id, "Only a Slayer's Guild can recruit")
+		return
+	if bool(record["constructing"]):
+		_reject(peer_id, "Wait until the guild finishes construction")
+		return
+	if _living_slayer_for_peer(peer_id) != null:
+		_reject(peer_id, "You already have a living Vampire Slayer")
+		return
+	if not slayer_recruit_ready(peer_id):
+		_reject(peer_id, "Slayer re-recruit is on cooldown")
+		return
+	if not _has_resources(peer_id, SLAYER_RECRUIT_LUMBER, SLAYER_RECRUIT_GOLD):
+		_reject(peer_id, "Need 100 Lumber and 75 Gold to recruit")
+		return
+	_spend(peer_id, SLAYER_RECRUIT_LUMBER, SLAYER_RECRUIT_GOLD)
+	var guild: BuildingEntity = get_building(guild_id)
+	var spawn_pos: Vector3 = grid_manager.cell_to_world(record["origin_cell"]) if grid_manager != null else Vector3.ZERO
+	if guild != null:
+		spawn_pos = guild.footprint_center() + Vector3(2.0, 0.0, 0.0)
+	if not GameManager.spawn_player_unit(peer_id, "slayer", spawn_pos, 0.0, {}):
+		_reject(peer_id, "Failed to spawn Vampire Slayer")
+		if economy_manager != null:
+			economy_manager.add_resources(peer_id, SLAYER_RECRUIT_LUMBER, SLAYER_RECRUIT_GOLD)
+		return
+	if economy_manager != null:
+		economy_manager.apply_slayer_upgrades_to_peer(peer_id)
+
+
+func note_slayer_death(peer_id: int) -> void:
+	if not _is_authority():
+		return
+	_slayer_recruit_ready_at[peer_id] = Time.get_ticks_msec() / 1000.0 + SLAYER_RECRUIT_CD_SEC
+
+
 func _server_sell(peer_id: int, building_id: int) -> void:
 	var record: Dictionary = _record_or_empty(building_id)
 	if record.is_empty():
@@ -619,6 +714,21 @@ func _combat_manager() -> CombatManager:
 	if world == null:
 		return null
 	return world.get_node_or_null("Systems/CombatManager") as CombatManager
+
+
+func _ability_manager() -> AbilityManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/AbilityManager") as AbilityManager
+
+
+func _living_slayer_for_peer(peer_id: int) -> UnitController:
+	for unit_variant: Variant in _living_units():
+		var unit: UnitController = unit_variant as UnitController
+		if unit != null and unit.owner_peer_id == peer_id and unit.role_id == "slayer":
+			return unit
+	return null
 
 
 func _remove_building_record(record: Dictionary, broadcast: bool) -> void:

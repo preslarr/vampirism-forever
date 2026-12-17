@@ -2,13 +2,20 @@ extends Control
 
 signal upgrade_requested()
 signal sell_requested()
+signal recruit_slayer_requested()
+signal slayer_upgrade_requested(upgrade_id: String)
+signal ability_cast_requested(slot: int)
+signal ability_level_requested(slot: int)
+signal sun_flare_requested()
 
 const TOP_BAR_HEIGHT: float = 52.0
-const BOTTOM_BAR_HEIGHT: float = 156.0
+const BOTTOM_BAR_HEIGHT: float = 176.0
 const ABILITY_LABELS: Array[String] = ["Q", "W", "E", "R"]
+const SLAYER_UPGRADE_IDS: Array[String] = ["slayer_bolts", "slayer_plate", "slayer_boots"]
 
 var selected_unit: UnitController = null
 var selected_building: BuildingEntity = null
+var ability_manager: AbilityManager = null
 
 var _phase_label: Label = null
 var _alive_label: Label = null
@@ -23,13 +30,20 @@ var _xp_row: HBoxContainer = null
 var _level_label: Label = null
 var _xp_bar: ProgressBar = null
 var _xp_label: Label = null
-var _ability_slots: Array[PanelContainer] = []
+var _ability_slots: Array[Dictionary] = []
+var _hero_switch_row: HBoxContainer = null
+var _hero_1_button: Button = null
+var _hero_2_button: Button = null
 var _building_inspector: PanelContainer = null
 var _building_name_label: Label = null
 var _building_hp_label: Label = null
 var _building_status_label: Label = null
 var _upgrade_button: Button = null
 var _sell_button: Button = null
+var _recruit_button: Button = null
+var _sun_flare_button: Button = null
+var _armory_row: VBoxContainer = null
+var _armory_buttons: Dictionary = {}
 var _toast_label: Label = null
 var _toast_left: float = 0.0
 var _countdown_label: Label = null
@@ -46,9 +60,16 @@ func _ready() -> void:
 	_refresh()
 
 
+func bind_ability_manager(manager: AbilityManager) -> void:
+	ability_manager = manager
+	if ability_manager != null and not ability_manager.ability_state_changed.is_connected(_on_ability_state_changed):
+		ability_manager.ability_state_changed.connect(_on_ability_state_changed)
+
+
 func set_selected_unit(unit: UnitController) -> void:
 	selected_unit = unit
 	_refresh_unit_panel()
+	_refresh_ability_bar()
 
 
 func set_selected_building(building: BuildingEntity) -> void:
@@ -146,16 +167,30 @@ func _build_ui() -> void:
 	_xp_label = _make_label("0 / 100", 13)
 	_xp_row.add_child(_xp_label)
 
+	_hero_switch_row = HBoxContainer.new()
+	_hero_switch_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hero_switch_row.add_theme_constant_override("separation", 6)
+	unit_column.add_child(_hero_switch_row)
+	_hero_1_button = _make_small_button("1 Hero")
+	_hero_1_button.pressed.connect(func() -> void: ability_cast_requested.emit(-1))
+	_hero_switch_row.add_child(_hero_1_button)
+	_hero_2_button = _make_small_button("2 Slayer")
+	_hero_2_button.pressed.connect(func() -> void: ability_cast_requested.emit(-2))
+	_hero_switch_row.add_child(_hero_2_button)
+	# Hero buttons are informational; actual switching is via hotkeys in GameWorld.
+	_hero_1_button.disabled = true
+	_hero_2_button.disabled = true
+
 	var ability_row: HBoxContainer = HBoxContainer.new()
 	ability_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ability_row.add_theme_constant_override("separation", 8)
 	ability_row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	bottom_row.add_child(ability_row)
 
-	for slot_name: String in ABILITY_LABELS:
-		var slot: PanelContainer = _make_ability_slot(slot_name)
-		_ability_slots.append(slot)
-		ability_row.add_child(slot)
+	for slot_index: int in range(ABILITY_LABELS.size()):
+		var slot_data: Dictionary = _make_ability_slot(slot_index, ABILITY_LABELS[slot_index])
+		_ability_slots.append(slot_data)
+		ability_row.add_child(slot_data["root"])
 
 	var bottom_spacer: Control = Control.new()
 	bottom_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -163,7 +198,7 @@ func _build_ui() -> void:
 	bottom_row.add_child(bottom_spacer)
 
 	_building_inspector = _make_bar_panel()
-	_building_inspector.custom_minimum_size = Vector2(220.0, 96.0)
+	_building_inspector.custom_minimum_size = Vector2(260.0, 120.0)
 	_building_inspector.visible = false
 	bottom_row.add_child(_building_inspector)
 
@@ -193,6 +228,30 @@ func _build_ui() -> void:
 	_sell_button.focus_mode = Control.FOCUS_NONE
 	_sell_button.pressed.connect(_on_sell_pressed)
 	inspector_buttons.add_child(_sell_button)
+	_recruit_button = Button.new()
+	_recruit_button.text = "Recruit Slayer"
+	_recruit_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_recruit_button.focus_mode = Control.FOCUS_NONE
+	_recruit_button.pressed.connect(_on_recruit_pressed)
+	inspector_buttons.add_child(_recruit_button)
+	_sun_flare_button = Button.new()
+	_sun_flare_button.text = "Sun Flare (Q)"
+	_sun_flare_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sun_flare_button.focus_mode = Control.FOCUS_NONE
+	_sun_flare_button.pressed.connect(_on_sun_flare_pressed)
+	inspector_buttons.add_child(_sun_flare_button)
+
+	_armory_row = VBoxContainer.new()
+	_armory_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_armory_row.add_theme_constant_override("separation", 2)
+	inspector_column.add_child(_armory_row)
+	for upgrade_id: String in SLAYER_UPGRADE_IDS:
+		var button: Button = Button.new()
+		button.mouse_filter = Control.MOUSE_FILTER_STOP
+		button.focus_mode = Control.FOCUS_NONE
+		button.pressed.connect(_on_armory_pressed.bind(upgrade_id))
+		_armory_row.add_child(button)
+		_armory_buttons[upgrade_id] = button
 
 	_toast_label = Label.new()
 	_toast_label.visible = false
@@ -235,8 +294,10 @@ func _refresh() -> void:
 	else:
 		_debug_label.visible = false
 	_refresh_unit_panel()
+	_refresh_ability_bar()
 	_refresh_building_inspector()
 	_refresh_countdown()
+	_refresh_hero_switcher()
 
 
 func _refresh_unit_panel() -> void:
@@ -278,6 +339,71 @@ func _refresh_unit_panel() -> void:
 		_xp_label.text = "%d / %d    SP %d" % [int(selected_unit.xp), int(xp_needed), selected_unit.skill_points]
 
 
+func _refresh_ability_bar() -> void:
+	for slot_index: int in range(_ability_slots.size()):
+		var slot_data: Dictionary = _ability_slots[slot_index]
+		var name_label: Label = slot_data["name"]
+		var cd_label: Label = slot_data["cooldown"]
+		var rank_label: Label = slot_data["rank"]
+		var plus_button: Button = slot_data["plus"]
+		var tip_label: Label = slot_data["tooltip"]
+		var overlay: ColorRect = slot_data["overlay"]
+		if selected_unit == null or not is_instance_valid(selected_unit):
+			name_label.text = ABILITY_LABELS[slot_index]
+			cd_label.text = ""
+			rank_label.text = ""
+			plus_button.visible = false
+			tip_label.text = ""
+			overlay.modulate.a = 0.0
+			continue
+		var stats: UnitStatsData = GameDatabase.get_unit(selected_unit.role_id)
+		if stats == null or slot_index >= stats.ability_ids.size():
+			name_label.text = ABILITY_LABELS[slot_index]
+			cd_label.text = ""
+			rank_label.text = ""
+			plus_button.visible = false
+			tip_label.text = ""
+			overlay.modulate.a = 0.0
+			continue
+		var ability: AbilityData = GameDatabase.get_ability(stats.ability_ids[slot_index])
+		if ability == null:
+			continue
+		var rank: int = 0
+		if slot_index < selected_unit.ability_ranks.size():
+			rank = int(selected_unit.ability_ranks[slot_index])
+		name_label.text = "%s\n%s" % [ABILITY_LABELS[slot_index], ability.display_name.substr(0, 8)]
+		rank_label.text = "R%d/%d" % [rank, ability.max_rank]
+		tip_label.text = ability.description
+		var cd_left: float = 0.0
+		if ability_manager != null:
+			cd_left = ability_manager.cooldown_left(selected_unit, slot_index)
+		if cd_left > 0.0:
+			cd_label.text = "%.0f" % ceil(cd_left)
+			overlay.modulate.a = clampf(cd_left / 10.0, 0.25, 0.7)
+		else:
+			cd_label.text = ""
+			overlay.modulate.a = 0.0 if rank > 0 else 0.45
+		var can_level: bool = stats.can_level and selected_unit.skill_points > 0 and rank < ability.max_rank
+		if can_level and ability.unlock_level <= selected_unit.level and (slot_index != 3 or selected_unit.level >= 4):
+			plus_button.visible = true
+		else:
+			plus_button.visible = false
+
+
+func _refresh_hero_switcher() -> void:
+	var has_human: bool = _owned_role_alive("human")
+	var has_slayer: bool = _owned_role_alive("slayer")
+	var has_vampire: bool = _owned_role_alive("elder_vampire") or _owned_role_alive("familiar")
+	_hero_switch_row.visible = has_human or has_slayer or has_vampire
+	if has_vampire:
+		_hero_1_button.text = "1 Vampire"
+		_hero_2_button.visible = false
+	else:
+		_hero_1_button.text = "1 Builder"
+		_hero_2_button.visible = true
+		_hero_2_button.text = "2 Slayer" if has_slayer else "2 Slayer (none)"
+
+
 func _refresh_building_inspector() -> void:
 	if _building_inspector == null:
 		return
@@ -311,6 +437,52 @@ func _refresh_building_inspector() -> void:
 			_upgrade_button.text = "Upgrade (U) %dL %dG" % [next_data.lumber_cost, next_data.gold_cost]
 	_sell_button.visible = owns and not selected_building.upgrading
 	_sell_button.disabled = not _sell_button.visible
+	var is_guild: bool = owns and selected_building.data_id == "slayer_guild" and not selected_building.constructing
+	_recruit_button.visible = is_guild
+	_recruit_button.disabled = not is_guild
+	if is_guild:
+		_recruit_button.text = "Recruit 100L/75G"
+	var is_watchtower: bool = owns and selected_building.data_id == "watchtower" and not selected_building.constructing
+	_sun_flare_button.visible = is_watchtower
+	_sun_flare_button.disabled = not is_watchtower
+	if is_watchtower and ability_manager != null:
+		var cd: float = ability_manager.sun_flare_cooldown(selected_building.building_id)
+		if cd > 0.0:
+			_sun_flare_button.text = "Sun Flare %.0fs" % ceil(cd)
+			_sun_flare_button.disabled = true
+		else:
+			_sun_flare_button.text = "Sun Flare (Q)"
+	_armory_row.visible = is_guild
+	if is_guild:
+		_refresh_armory_buttons(local_peer)
+
+
+func _refresh_armory_buttons(peer_id: int) -> void:
+	var world: Node = get_tree().current_scene
+	var economy: EconomyManager = null
+	if world != null:
+		economy = world.get_node_or_null("Systems/EconomyManager") as EconomyManager
+	for upgrade_id: String in SLAYER_UPGRADE_IDS:
+		var button: Button = _armory_buttons.get(upgrade_id) as Button
+		if button == null:
+			continue
+		var data: ShopUpgradeData = GameDatabase.get_shop_upgrade(upgrade_id)
+		if data == null:
+			continue
+		var rank: int = 0
+		if economy != null:
+			rank = economy.slayer_rank_of(peer_id, upgrade_id)
+		var cost: int = 0
+		if rank < data.costs.size():
+			cost = int(data.costs[rank])
+		elif not data.costs.is_empty():
+			cost = int(data.costs[data.costs.size() - 1])
+		if rank >= data.max_rank:
+			button.text = "%s MAX" % data.display_name
+			button.disabled = true
+		else:
+			button.text = "%s R%d %dG" % [data.display_name, rank + 1, cost]
+			button.disabled = false
 
 
 func _on_upgrade_pressed() -> void:
@@ -319,6 +491,30 @@ func _on_upgrade_pressed() -> void:
 
 func _on_sell_pressed() -> void:
 	sell_requested.emit()
+
+
+func _on_recruit_pressed() -> void:
+	recruit_slayer_requested.emit()
+
+
+func _on_sun_flare_pressed() -> void:
+	sun_flare_requested.emit()
+
+
+func _on_armory_pressed(upgrade_id: String) -> void:
+	slayer_upgrade_requested.emit(upgrade_id)
+
+
+func _on_ability_pressed(slot: int) -> void:
+	ability_cast_requested.emit(slot)
+
+
+func _on_ability_level_pressed(slot: int) -> void:
+	ability_level_requested.emit(slot)
+
+
+func _on_ability_state_changed() -> void:
+	_refresh_ability_bar()
 
 
 func _refresh_countdown() -> void:
@@ -372,6 +568,25 @@ func _count_alive(team: int) -> int:
 	return count
 
 
+func _owned_role_alive(role_id: String) -> bool:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return false
+	var units_root: Node = world.get_node_or_null("Units")
+	if units_root == null:
+		return false
+	var local_peer: int = 1
+	if NetworkManager.has_active_peer():
+		local_peer = multiplayer.get_unique_id()
+	for child: Node in units_root.get_children():
+		var unit: UnitController = child as UnitController
+		if unit == null or not unit.is_alive:
+			continue
+		if unit.owner_peer_id == local_peer and unit.role_id == role_id:
+			return true
+	return false
+
+
 func _on_match_state_updated(_state: int, _timer: float, _winner_team: int) -> void:
 	_refresh()
 
@@ -404,6 +619,15 @@ func _make_label(text: String, font_size: int) -> Label:
 	return label
 
 
+func _make_small_button(text: String) -> Button:
+	var button: Button = Button.new()
+	button.text = text
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.focus_mode = Control.FOCUS_NONE
+	button.custom_minimum_size = Vector2(84.0, 24.0)
+	return button
+
+
 func _make_progress_bar(fill: Color) -> ProgressBar:
 	var bar: ProgressBar = ProgressBar.new()
 	bar.min_value = 0.0
@@ -421,9 +645,9 @@ func _make_progress_bar(fill: Color) -> ProgressBar:
 	return bar
 
 
-func _make_ability_slot(slot_name: String) -> PanelContainer:
+func _make_ability_slot(slot_index: int, slot_name: String) -> Dictionary:
 	var slot: PanelContainer = PanelContainer.new()
-	slot.custom_minimum_size = Vector2(52.0, 52.0)
+	slot.custom_minimum_size = Vector2(78.0, 78.0)
 	slot.mouse_filter = Control.MOUSE_FILTER_STOP
 	var style: StyleBoxFlat = StyleBoxFlat.new()
 	style.bg_color = Color(0.14, 0.12, 0.16, 0.95)
@@ -434,12 +658,82 @@ func _make_ability_slot(slot_name: String) -> PanelContainer:
 	style.content_margin_top = 4.0
 	style.content_margin_bottom = 4.0
 	slot.add_theme_stylebox_override("panel", style)
-	var label: Label = Label.new()
-	label.text = slot_name
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	label.add_theme_font_size_override("font_size", 18)
-	label.add_theme_color_override("font_color", Color(0.9, 0.84, 0.7))
-	slot.add_child(label)
-	return slot
+
+	var root: Control = Control.new()
+	root.custom_minimum_size = Vector2(70.0, 70.0)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	slot.add_child(root)
+
+	var overlay: ColorRect = ColorRect.new()
+	overlay.color = Color(0.05, 0.05, 0.08, 0.0)
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(overlay)
+
+	var name_label: Label = Label.new()
+	name_label.text = slot_name
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	name_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	name_label.offset_bottom = 36.0
+	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	name_label.add_theme_font_size_override("font_size", 12)
+	name_label.add_theme_color_override("font_color", Color(0.9, 0.84, 0.7))
+	root.add_child(name_label)
+
+	var cd_label: Label = Label.new()
+	cd_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cd_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cd_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cd_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cd_label.add_theme_font_size_override("font_size", 18)
+	cd_label.add_theme_color_override("font_color", Color(1.0, 0.9, 0.45))
+	root.add_child(cd_label)
+
+	var rank_label: Label = Label.new()
+	rank_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	rank_label.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	rank_label.offset_top = -16.0
+	rank_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rank_label.add_theme_font_size_override("font_size", 11)
+	rank_label.add_theme_color_override("font_color", Color(0.75, 0.8, 0.95))
+	root.add_child(rank_label)
+
+	var plus_button: Button = Button.new()
+	plus_button.text = "+"
+	plus_button.visible = false
+	plus_button.focus_mode = Control.FOCUS_NONE
+	plus_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	plus_button.custom_minimum_size = Vector2(18.0, 18.0)
+	plus_button.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	plus_button.offset_left = -20.0
+	plus_button.offset_bottom = 18.0
+	plus_button.pressed.connect(_on_ability_level_pressed.bind(slot_index))
+	root.add_child(plus_button)
+
+	var tip_label: Label = Label.new()
+	tip_label.visible = false
+	tip_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tip_label.custom_minimum_size = Vector2(180.0, 0.0)
+	tip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tip_label.add_theme_font_size_override("font_size", 11)
+	# Tooltip via hover would need more UI; keep description available for future hover.
+	root.add_child(tip_label)
+
+	var click_button: Button = Button.new()
+	click_button.flat = true
+	click_button.focus_mode = Control.FOCUS_NONE
+	click_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	click_button.set_anchors_preset(Control.PRESET_FULL_RECT)
+	click_button.pressed.connect(_on_ability_pressed.bind(slot_index))
+	root.add_child(click_button)
+
+	return {
+		"root": slot,
+		"name": name_label,
+		"cooldown": cd_label,
+		"rank": rank_label,
+		"plus": plus_button,
+		"tooltip": tip_label,
+		"overlay": overlay,
+	}

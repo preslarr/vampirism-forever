@@ -5,6 +5,8 @@ enum MoveState { IDLE, MOVING }
 
 const ARRIVE_DISTANCE: float = 0.18
 const SEPARATION_RADIUS_PAD: float = 0.05
+const INTERP_SPEED: float = 14.0
+const SNAP_DISTANCE: float = 8.0
 
 @export var role_id: String = "human"
 @export var owner_peer_id: int = 1
@@ -15,11 +17,25 @@ var move_speed: float = 6.2
 var move_state: MoveState = MoveState.IDLE
 var grid_manager: GridManager = null
 var pathfinding: PathfindingManager = null
+var team: int = 0
+var hp: float = 150.0
+var max_hp: float = 150.0
+var level: int = 1
+var anim_state: int = 0
+var buff_flags: int = 0
+var net_pos: Vector3 = Vector3.ZERO
+var net_yaw: float = 0.0
 
 var _waypoints: PackedVector3Array = PackedVector3Array()
 var _waypoint_index: int = 0
 var _visual_root: Node3D = null
 var _stats: UnitStatsData = null
+var _synchronizer: MultiplayerSynchronizer = null
+
+
+func _enter_tree() -> void:
+	set_multiplayer_authority(1)
+	_configure_synchronizer()
 
 
 func _ready() -> void:
@@ -28,14 +44,28 @@ func _ready() -> void:
 	if _stats != null:
 		move_speed = _stats.move_speed
 		collision_radius = _stats.collision_radius
+		team = _stats.team
+		max_hp = _stats.max_hp
+		hp = max_hp
 	collision_layer = 2 if role_id == "human" or role_id == "slayer" else 4
 	collision_mask = 1 | 8 | 16 | 32
 	_build_body()
+	net_pos = global_position
+	net_yaw = rotation.y
+	_configure_synchronizer()
+	if _is_network_client():
+		set_physics_process(false)
 
 
 func bind_world(grid: GridManager, pathfinder: PathfindingManager) -> void:
 	grid_manager = grid
 	pathfinding = pathfinder
+
+
+func is_locally_owned() -> bool:
+	if multiplayer.multiplayer_peer == null:
+		return true
+	return owner_peer_id == multiplayer.get_unique_id()
 
 
 func command_move(target_pos: Vector3) -> void:
@@ -50,16 +80,36 @@ func command_move(target_pos: Vector3) -> void:
 	move_state = MoveState.MOVING if _waypoints.size() > 0 else MoveState.IDLE
 
 
+@rpc("any_peer", "call_local", "reliable")
+func rpc_cmd_move(target_pos: Vector3, attack_move: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != owner_peer_id:
+		return
+	if not is_alive:
+		return
+	if multiplayer.multiplayer_peer != null:
+		var state: int = GameManager.match_state
+		if state != GameManager.MatchState.HEADSTART and state != GameManager.MatchState.HUNT:
+			return
+	command_move(target_pos)
+
+
 func _physics_process(delta: float) -> void:
 	if not multiplayer.is_server():
 		return
 	if not is_alive:
 		velocity = Vector3.ZERO
+		_publish_net_state()
 		return
 	if move_state != MoveState.MOVING or _waypoints.is_empty():
 		velocity = Vector3.ZERO
 		_apply_separation(delta)
 		_clamp_to_walkable()
+		_publish_net_state()
 		return
 
 	var target: Vector3 = _waypoints[_waypoint_index]
@@ -70,6 +120,7 @@ func _physics_process(delta: float) -> void:
 			move_state = MoveState.IDLE
 			velocity = Vector3.ZERO
 			_clamp_to_walkable()
+			_publish_net_state()
 			return
 		target = _waypoints[_waypoint_index]
 		to_target = Vector3(target.x - global_position.x, 0.0, target.z - global_position.z)
@@ -87,6 +138,58 @@ func _physics_process(delta: float) -> void:
 		global_position = previous
 		velocity = Vector3.ZERO
 	_face_direction(direction)
+	_publish_net_state()
+
+
+func _process(delta: float) -> void:
+	if not _is_network_client():
+		return
+	var weight: float = 1.0 - exp(-INTERP_SPEED * delta)
+	if global_position.distance_to(net_pos) > SNAP_DISTANCE:
+		global_position = net_pos
+		rotation.y = net_yaw
+	else:
+		global_position = global_position.lerp(net_pos, weight)
+		rotation.y = lerp_angle(rotation.y, net_yaw, weight)
+	if _visual_root != null:
+		_visual_root.position = _visual_root.position.lerp(Vector3.ZERO, weight)
+		_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, 0.0, weight)
+
+
+func _configure_synchronizer() -> void:
+	_synchronizer = get_node_or_null("MultiplayerSynchronizer") as MultiplayerSynchronizer
+	if _synchronizer == null:
+		_synchronizer = MultiplayerSynchronizer.new()
+		_synchronizer.name = "MultiplayerSynchronizer"
+		add_child(_synchronizer)
+	_synchronizer.root_path = NodePath("..")
+	_synchronizer.replication_interval = 0.05
+	_synchronizer.public_visibility = true
+	var config: SceneReplicationConfig = SceneReplicationConfig.new()
+	_add_sync_property(config, "net_pos")
+	_add_sync_property(config, "net_yaw")
+	_add_sync_property(config, "hp")
+	_add_sync_property(config, "max_hp")
+	_add_sync_property(config, "level")
+	_add_sync_property(config, "anim_state")
+	_add_sync_property(config, "buff_flags")
+	_synchronizer.replication_config = config
+
+
+func _add_sync_property(config: SceneReplicationConfig, property_name: String) -> void:
+	var path: NodePath = NodePath(".:" + property_name)
+	config.add_property(path)
+	config.property_set_spawn(path, true)
+	config.property_set_replication_mode(path, SceneReplicationConfig.REPLICATION_MODE_ALWAYS)
+
+
+func _publish_net_state() -> void:
+	net_pos = global_position
+	net_yaw = rotation.y
+
+
+func _is_network_client() -> bool:
+	return multiplayer.multiplayer_peer != null and not multiplayer.is_server()
 
 
 func _build_body() -> void:

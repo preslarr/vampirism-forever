@@ -4,3 +4,5 @@
 
 [node name="Unit" type="CharacterBody3D"]
 script = ExtResource("1")
+
+[node name="MultiplayerSynchronizer" type="MultiplayerSynchronizer" parent="."]

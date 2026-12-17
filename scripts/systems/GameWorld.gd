@@ -65,6 +65,18 @@ func _process(_delta: float) -> void:
 	_update_ghost_from_mouse()
 
 
+func _input(event: InputEvent) -> void:
+	var key_event: InputEventKey = event as InputEventKey
+	if key_event == null or not key_event.pressed or key_event.echo:
+		return
+	if _inputs_locked():
+		return
+	if key_event.is_action_pressed("cancel") or key_event.physical_keycode == KEY_ESCAPE:
+		if not _ghost_data_id.is_empty() or _build_menu_open():
+			_handle_building_hotkey(key_event)
+			get_viewport().set_input_as_handled()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	var key_event: InputEventKey = event as InputEventKey
 	if key_event != null and key_event.pressed and not key_event.echo:
@@ -78,6 +90,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if key_event != null and key_event.pressed and not key_event.echo:
 		if _handle_building_hotkey(key_event):
+			get_viewport().set_input_as_handled()
 			return
 	var mouse_button: InputEventMouseButton = event as InputEventMouseButton
 	if mouse_button == null or not mouse_button.pressed:
@@ -348,7 +361,7 @@ func _update_ghost_from_mouse() -> void:
 	if _ghost_valid:
 		material.albedo_color = Color(0.2, 0.9, 0.3, 0.45)
 	else:
-		material.albedo_color = Color(0.95, 0.2, 0.15, 0.45)
+		material.albedo_color = Color(0.95, 0.08, 0.08, 0.72)
 
 
 func _on_upgrade_requested() -> void:

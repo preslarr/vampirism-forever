@@ -181,11 +181,13 @@ func _build_ui() -> void:
 	_upgrade_button = Button.new()
 	_upgrade_button.text = "Upgrade (U)"
 	_upgrade_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_upgrade_button.focus_mode = Control.FOCUS_NONE
 	_upgrade_button.pressed.connect(_on_upgrade_pressed)
 	inspector_buttons.add_child(_upgrade_button)
 	_sell_button = Button.new()
 	_sell_button.text = "Sell (Del)"
 	_sell_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sell_button.focus_mode = Control.FOCUS_NONE
 	_sell_button.pressed.connect(_on_sell_pressed)
 	inspector_buttons.add_child(_sell_button)
 

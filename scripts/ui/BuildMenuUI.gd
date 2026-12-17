@@ -83,6 +83,7 @@ func _build_ui() -> void:
 		var data: BuildingData = GameDatabase.get_building(data_id)
 		var button: Button = Button.new()
 		button.mouse_filter = Control.MOUSE_FILTER_STOP
+		button.focus_mode = Control.FOCUS_NONE
 		button.custom_minimum_size = Vector2(110.0, 64.0)
 		var label: String = data_id
 		if data != null:

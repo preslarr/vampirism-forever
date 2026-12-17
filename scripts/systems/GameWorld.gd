@@ -12,7 +12,6 @@ const UNIT_SCENE_PATH: String = "res://scenes/units/Unit.tscn"
 @onready var vfx_root: Node3D = $VFX
 @onready var camera_rig: Node3D = $IsometricCamera
 @onready var hud_root: Control = $UI/HUD
-@onready var ui_stub: Control = $UI/HUD/UiStub
 
 var selected_unit: UnitController = null
 var blueprint: MapBlueprint = MapBlueprint.new()
@@ -28,16 +27,23 @@ func _ready() -> void:
 	grid_manager.load_cells(cells, trees)
 	blueprint.spawn_greybox(map_root, cells)
 	pathfinding.setup(grid_manager)
+	_sync_sanctum_gates_to_match_state()
 	units_root.child_entered_tree.connect(_on_unit_entered)
+	GameManager.match_state_updated.connect(_on_match_state_updated)
 	if _awaiting_handshake():
 		GameManager.rpc_client_world_ready.rpc_id(1)
 	else:
 		_spawn_test_human()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
+	_refresh_hud_selection()
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	var key_event: InputEventKey = event as InputEventKey
+	if key_event != null and key_event.pressed and not key_event.echo and key_event.physical_keycode == KEY_F8:
+		GameManager.request_skip_headstart()
+		return
 	if _inputs_locked():
 		return
 	var mouse_button: InputEventMouseButton = event as InputEventMouseButton
@@ -68,7 +74,6 @@ func _configure_environment() -> void:
 func _configure_ui() -> void:
 	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ui_stub.mouse_filter = Control.MOUSE_FILTER_STOP
 
 
 func _configure_spawner() -> void:
@@ -99,6 +104,7 @@ func _on_unit_entered(node: Node) -> void:
 		selected_unit = unit
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", unit)
+		_refresh_hud_selection()
 
 
 func _spawn_test_human() -> void:
@@ -122,6 +128,7 @@ func _try_select(screen_pos: Vector2) -> void:
 	var unit: UnitController = collider as UnitController
 	if unit != null and unit.is_locally_owned():
 		selected_unit = unit
+		_refresh_hud_selection()
 
 
 func _issue_move(screen_pos: Vector2) -> void:
@@ -184,6 +191,22 @@ func _spawn_click_ring(world_pos: Vector3) -> void:
 	tween.tween_property(ring, "scale", Vector3(1.8, 1.0, 1.8), 0.9)
 	tween.parallel().tween_property(material, "albedo_color:a", 0.0, 0.9)
 	tween.tween_callback(ring.queue_free)
+
+
+func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:
+	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
+		grid_manager.open_sanctum_gates()
+	_refresh_hud_selection()
+
+
+func _sync_sanctum_gates_to_match_state() -> void:
+	if GameManager.match_state == GameManager.MatchState.HUNT or GameManager.match_state == GameManager.MatchState.MATCH_OVER:
+		grid_manager.open_sanctum_gates()
+
+
+func _refresh_hud_selection() -> void:
+	if hud_root != null and hud_root.has_method("set_selected_unit"):
+		hud_root.call("set_selected_unit", selected_unit)
 
 
 func _awaiting_handshake() -> bool:

@@ -23,6 +23,8 @@ enum TeamPreference {
 signal lobby_updated()
 signal match_state_updated(state: int, timer: float, winner_team: int)
 signal headstart_countdown(seconds_left: int)
+signal combat_banner(message: String)
+signal scoreboard_updated()
 
 const LOAD_TIMEOUT_SEC: float = 15.0
 const DEFAULT_HEADSTART_SEC: int = 45
@@ -33,6 +35,9 @@ const HUMAN_START_LUMBER: int = 50
 const HUMAN_START_GOLD: int = 0
 const VAMPIRE_START_LUMBER: int = 0
 const VAMPIRE_START_GOLD: int = 0
+const FAMILIAR_START_LUMBER: int = 0
+const FAMILIAR_START_GOLD: int = 25
+const FAMILIAR_SPAWN_INVULN_SEC: float = 2.0
 const SANCTUM_CENTER: Vector2i = Vector2i(48, 48)
 const HUMAN_SPAWN_PADS: Array[Vector2i] = [
 	Vector2i(48, 34),
@@ -58,12 +63,16 @@ var match_timer: float = 0.0
 var winner_team: int = -1
 var local_lumber: int = 0
 var local_gold: int = 0
+var scoreboard: Dictionary = {}
 
 var _load_timeout_left: float = 0.0
 var _spawned_match_units: bool = false
 var _state_sync_left: float = 0.0
 var _last_countdown_second: int = -1
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _match_elapsed: float = 0.0
+var _pending_familiar_respawns: Dictionary = {}
+var _blood_pact_shattered: bool = false
 
 
 func _ready() -> void:
@@ -147,6 +156,94 @@ func start_match() -> void:
 	rpc_begin_loading.rpc(match_config)
 
 
+func note_gold_earned(peer_id: int, gold: int) -> void:
+	if gold <= 0:
+		return
+	_ensure_score_row(peer_id)
+	var row: Dictionary = scoreboard[peer_id]
+	row["gold_earned"] = int(row.get("gold_earned", 0)) + gold
+	scoreboard[peer_id] = row
+
+
+func note_building_destroyed(peer_id: int) -> void:
+	_ensure_score_row(peer_id)
+	var row: Dictionary = scoreboard[peer_id]
+	row["buildings_destroyed"] = int(row.get("buildings_destroyed", 0)) + 1
+	scoreboard[peer_id] = row
+
+
+func scoreboard_rows() -> Array:
+	var rows: Array = []
+	var ids: Array[int] = []
+	for key: Variant in scoreboard.keys():
+		ids.append(int(key))
+	ids.sort()
+	for peer_id: int in ids:
+		var row: Dictionary = (scoreboard[peer_id] as Dictionary).duplicate(true)
+		row["peer_id"] = peer_id
+		rows.append(row)
+	return rows
+
+
+func request_return_to_lobby() -> void:
+	if not NetworkManager.has_active_peer():
+		return
+	if not is_local_host():
+		return
+	rpc_request_return_to_lobby.rpc_id(1)
+
+
+func on_unit_killed(victim: UnitController, killer_peer_id: int) -> void:
+	if not multiplayer.is_server() and NetworkManager.has_active_peer():
+		return
+	if victim == null or not victim.is_alive:
+		return
+	victim.is_alive = false
+	victim.command_stop()
+	_freeze_survival(victim.owner_peer_id)
+	_ensure_score_row(killer_peer_id)
+	if killer_peer_id > 0:
+		var killer_row: Dictionary = scoreboard[killer_peer_id]
+		killer_row["kills"] = int(killer_row.get("kills", 0)) + 1
+		scoreboard[killer_peer_id] = killer_row
+
+	var combat: CombatManager = _combat_manager()
+	var killer_unit: UnitController = null
+	if combat != null and victim.last_attacker_unit_id > 0:
+		killer_unit = combat.find_unit(victim.last_attacker_unit_id)
+
+	if victim.role_id == "human":
+		if combat != null:
+			combat.award_vampire_kill_rewards(victim, killer_unit, killer_peer_id)
+		if killer_peer_id > 0:
+			var conversion_row: Dictionary = scoreboard[killer_peer_id]
+			conversion_row["conversions"] = int(conversion_row.get("conversions", 0)) + 1
+			scoreboard[killer_peer_id] = conversion_row
+		_convert_human_to_familiar(victim)
+		_evaluate_win_conditions()
+		return
+
+	if victim.role_id == "slayer" and combat != null:
+		combat.award_vampire_kill_rewards(victim, killer_unit, killer_peer_id)
+	elif victim.team == Team.VAMPIRE and combat != null:
+		combat.award_human_kill_bounty(victim, killer_peer_id)
+
+	if victim.role_id == "familiar":
+		_handle_familiar_death(victim)
+		_evaluate_win_conditions()
+		return
+
+	if victim.role_id == "elder_vampire":
+		_despawn_unit_node(victim)
+		if _alive_elder_count() == 0:
+			_shatter_blood_pact()
+		_evaluate_win_conditions()
+		return
+
+	_despawn_unit_node(victim)
+	_evaluate_win_conditions()
+
+
 @rpc("any_peer", "call_local", "reliable")
 func rpc_register_player(player_name: String) -> void:
 	if not multiplayer.is_server():
@@ -201,6 +298,20 @@ func rpc_request_headstart_change(seconds: int) -> void:
 	_broadcast_lobby()
 
 
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_return_to_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != 1:
+		return
+	if match_state != MatchState.MATCH_OVER:
+		return
+	_server_return_to_lobby()
+
+
 @rpc("authority", "call_local", "reliable")
 func rpc_begin_loading(config: Dictionary) -> void:
 	match_config = config.duplicate(true)
@@ -219,6 +330,10 @@ func rpc_begin_loading(config: Dictionary) -> void:
 	_last_countdown_second = -1
 	match_timer = float(headstart_seconds)
 	winner_team = -1
+	scoreboard.clear()
+	_pending_familiar_respawns.clear()
+	_blood_pact_shattered = false
+	_match_elapsed = 0.0
 	_apply_starting_resources()
 	lobby_updated.emit()
 	get_tree().change_scene_to_file("res://scenes/main/GameWorld.tscn")
@@ -261,6 +376,54 @@ func rpc_lobby_state_changed(lobby_players: Dictionary, headstart_sec: int, lock
 	headstart_seconds = headstart_sec
 	lobby_locked = locked
 	lobby_updated.emit()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_player_converted(peer_id: int) -> void:
+	if players.has(peer_id):
+		var entry: Dictionary = players[peer_id]
+		entry["team"] = Team.VAMPIRE
+		players[peer_id] = entry
+	if multiplayer.get_unique_id() == peer_id:
+		local_team = Team.VAMPIRE
+	var player_name: String = "Player"
+	if players.has(peer_id):
+		player_name = str((players[peer_id] as Dictionary).get("name", "Player"))
+	combat_banner.emit("%s was converted into a Familiar" % player_name)
+	lobby_updated.emit()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_blood_pact_shattered() -> void:
+	_blood_pact_shattered = true
+	combat_banner.emit("Blood Pact Shattered")
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_scoreboard_updated(rows: Dictionary) -> void:
+	scoreboard = rows.duplicate(true)
+	scoreboard_updated.emit()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_return_to_lobby() -> void:
+	match_state = MatchState.LOBBY
+	lobby_locked = false
+	winner_team = -1
+	ready_peers.clear()
+	_spawned_match_units = false
+	_pending_familiar_respawns.clear()
+	_blood_pact_shattered = false
+	match_timer = 0.0
+	_match_elapsed = 0.0
+	scoreboard.clear()
+	for key: Variant in players.keys():
+		var peer_id: int = int(key)
+		var entry: Dictionary = players[peer_id]
+		entry["team"] = -1
+		players[peer_id] = entry
+	lobby_updated.emit()
+	get_tree().change_scene_to_file("res://scenes/main/Lobby.tscn")
 
 
 func _broadcast_lobby() -> void:
@@ -379,8 +542,11 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_spawned_match_units = true
 	_state_sync_left = STATE_SYNC_INTERVAL
 	_last_countdown_second = -1
+	_match_elapsed = 0.0
+	_init_scoreboard()
 	_begin_building_match()
 	_begin_economy_match()
+	_begin_combat_match()
 	rpc_match_state_changed.rpc(MatchState.HEADSTART, float(headstart_seconds), -1)
 
 
@@ -423,20 +589,30 @@ func _spawn_match_units() -> bool:
 
 	for index: int in range(human_ids.size()):
 		var pad: Vector2i = HUMAN_SPAWN_PADS[index % HUMAN_SPAWN_PADS.size()]
-		_spawn_unit(spawner, human_ids[index], "human", grid.cell_to_world(pad))
+		_spawn_unit(spawner, human_ids[index], "human", grid.cell_to_world(pad), 0.0, {})
 
 	var sanctum_cells: Array[Vector2i] = _sanctum_spawn_cells(grid)
 	for index: int in range(vampire_ids.size()):
 		var cell: Vector2i = sanctum_cells[index % sanctum_cells.size()]
-		_spawn_unit(spawner, vampire_ids[index], "elder_vampire", grid.cell_to_world(cell))
+		_spawn_unit(spawner, vampire_ids[index], "elder_vampire", grid.cell_to_world(cell), 0.0, {})
 	return true
 
 
-func _spawn_unit(spawner: MultiplayerSpawner, peer_id: int, role_id: String, spawn_pos: Vector3) -> void:
+func _spawn_unit(
+	spawner: MultiplayerSpawner,
+	peer_id: int,
+	role_id: String,
+	spawn_pos: Vector3,
+	invuln_sec: float,
+	snapshot: Dictionary
+) -> void:
 	var data: Dictionary = {
 		"owner_peer_id": peer_id,
+		"unit_id": peer_id,
 		"role_id": role_id,
 		"position": spawn_pos,
+		"invuln_sec": invuln_sec,
+		"snapshot": snapshot,
 	}
 	spawner.spawn(data)
 
@@ -485,18 +661,41 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	if match_state == MatchState.LOBBY:
 		_broadcast_lobby()
 		return
-	_despawn_player_unit(peer_id)
+	_despawn_player_units(peer_id)
+	_pending_familiar_respawns.erase(peer_id)
+	_freeze_survival(peer_id)
 	if match_state == MatchState.LOADING:
 		_try_begin_headstart(false)
+		return
+	if match_state == MatchState.HEADSTART or match_state == MatchState.HUNT:
+		if _alive_elder_count() == 0:
+			_shatter_blood_pact()
+		_evaluate_win_conditions()
 
 
 func _despawn_player_unit(peer_id: int) -> void:
+	_despawn_player_units(peer_id)
+
+
+func _despawn_player_units(peer_id: int) -> void:
 	var world: Node = get_tree().current_scene
 	if world == null:
 		return
-	var unit: Node = world.get_node_or_null("Units/Unit_%d" % peer_id)
-	if unit != null:
-		unit.queue_free()
+	var units_root: Node = world.get_node_or_null("Units")
+	if units_root == null:
+		return
+	for child: Node in units_root.get_children():
+		var unit: UnitController = child as UnitController
+		if unit != null and unit.owner_peer_id == peer_id:
+			_despawn_unit_node(unit)
+
+
+func _despawn_unit_node(unit: UnitController) -> void:
+	if unit == null:
+		return
+	unit.is_alive = false
+	unit.name = "Dead_%d_%d" % [unit.unit_id, Time.get_ticks_msec()]
+	unit.queue_free()
 
 
 func _on_server_disconnected() -> void:
@@ -510,6 +709,10 @@ func _server_process(delta: float) -> void:
 		if _load_timeout_left <= 0.0:
 			_try_begin_headstart(true)
 		return
+	if match_state == MatchState.HEADSTART or match_state == MatchState.HUNT:
+		_match_elapsed += delta
+		_tick_survival(delta)
+		_tick_familiar_respawns(delta)
 	if match_state == MatchState.HEADSTART:
 		match_timer = maxf(match_timer - delta, 0.0)
 		_maybe_emit_countdown()
@@ -589,6 +792,15 @@ func _begin_economy_match() -> void:
 		economy_manager.begin_match()
 
 
+func _begin_combat_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var combat_manager: CombatManager = world.get_node_or_null("Systems/CombatManager") as CombatManager
+	if combat_manager != null:
+		combat_manager.begin_match()
+
+
 func _send_building_snapshot(peer_id: int) -> void:
 	var world: Node = get_tree().current_scene
 	if world == null:
@@ -617,6 +829,240 @@ func _open_world_sanctum_gates() -> void:
 	grid.open_sanctum_gates()
 
 
+func _convert_human_to_familiar(victim: UnitController) -> void:
+	var peer_id: int = victim.owner_peer_id
+	_despawn_owned_slayers(peer_id)
+	var building_manager: BuildingManager = _building_manager()
+	if building_manager != null:
+		building_manager.collapse_owned_buildings(peer_id)
+	if players.has(peer_id):
+		var entry: Dictionary = players[peer_id]
+		entry["team"] = Team.VAMPIRE
+		players[peer_id] = entry
+	var economy_manager: EconomyManager = _economy_manager()
+	if economy_manager != null:
+		economy_manager.reset_converted_familiar(peer_id)
+	_despawn_unit_node(victim)
+	_spawn_familiar(peer_id, {}, FAMILIAR_SPAWN_INVULN_SEC)
+	_ensure_score_row(peer_id)
+	var row: Dictionary = scoreboard[peer_id]
+	row["team"] = Team.VAMPIRE
+	row["survival_frozen"] = true
+	scoreboard[peer_id] = row
+	rpc_player_converted.rpc(peer_id)
+	rpc_scoreboard_updated.rpc(scoreboard)
+
+
+func _despawn_owned_slayers(peer_id: int) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var units_root: Node = world.get_node_or_null("Units")
+	if units_root == null:
+		return
+	for child: Node in units_root.get_children():
+		var unit: UnitController = child as UnitController
+		if unit != null and unit.owner_peer_id == peer_id and unit.role_id == "slayer":
+			_despawn_unit_node(unit)
+
+
+func _handle_familiar_death(victim: UnitController) -> void:
+	var snapshot: Dictionary = victim.progress_snapshot()
+	var peer_id: int = victim.owner_peer_id
+	_despawn_unit_node(victim)
+	if _blood_pact_shattered or _alive_elder_count() <= 0:
+		return
+	var respawn_sec: float = 15.0 + 3.0 * float(snapshot.get("level", 1))
+	_pending_familiar_respawns[peer_id] = {
+		"left": respawn_sec,
+		"snapshot": snapshot,
+	}
+
+
+func _tick_familiar_respawns(delta: float) -> void:
+	if _pending_familiar_respawns.is_empty():
+		return
+	if _blood_pact_shattered or _alive_elder_count() <= 0:
+		_pending_familiar_respawns.clear()
+		return
+	var ids: Array = _pending_familiar_respawns.keys()
+	for peer_id_variant: Variant in ids:
+		var peer_id: int = int(peer_id_variant)
+		if not _pending_familiar_respawns.has(peer_id):
+			continue
+		var pending: Dictionary = _pending_familiar_respawns[peer_id]
+		pending["left"] = float(pending["left"]) - delta
+		_pending_familiar_respawns[peer_id] = pending
+		if float(pending["left"]) > 0.0:
+			continue
+		_pending_familiar_respawns.erase(peer_id)
+		_spawn_familiar(peer_id, pending.get("snapshot", {}), FAMILIAR_SPAWN_INVULN_SEC)
+		_ensure_score_row(peer_id)
+		var row: Dictionary = scoreboard[peer_id]
+		row["survival_frozen"] = false
+		scoreboard[peer_id] = row
+
+
+func _spawn_familiar(peer_id: int, snapshot: Dictionary, invuln_sec: float) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null or not world.has_node("UnitSpawner") or not world.has_node("Systems/GridManager"):
+		return
+	var spawner: MultiplayerSpawner = world.get_node("UnitSpawner") as MultiplayerSpawner
+	var grid: GridManager = world.get_node("Systems/GridManager") as GridManager
+	if spawner == null or grid == null:
+		return
+	var cells: Array[Vector2i] = _sanctum_spawn_cells(grid)
+	var cell: Vector2i = cells[peer_id % cells.size()]
+	_spawn_unit(spawner, peer_id, "familiar", grid.cell_to_world(cell), invuln_sec, snapshot)
+
+
+func _shatter_blood_pact() -> void:
+	if _blood_pact_shattered:
+		return
+	_blood_pact_shattered = true
+	_pending_familiar_respawns.clear()
+	rpc_blood_pact_shattered.rpc()
+
+
+func _evaluate_win_conditions() -> void:
+	if match_state != MatchState.HEADSTART and match_state != MatchState.HUNT:
+		return
+	if _alive_human_count() == 0:
+		_end_match(Team.VAMPIRE)
+		return
+	if _alive_elder_count() == 0 and _alive_familiar_count() == 0 and _pending_familiar_respawns.is_empty():
+		_end_match(Team.HUMAN)
+
+
+func _end_match(winning_team: int) -> void:
+	if match_state == MatchState.MATCH_OVER:
+		return
+	winner_team = winning_team
+	match_state = MatchState.MATCH_OVER
+	_refresh_scoreboard_teams()
+	for key: Variant in scoreboard.keys():
+		_freeze_survival(int(key))
+	rpc_scoreboard_updated.rpc(scoreboard)
+	rpc_match_state_changed.rpc(MatchState.MATCH_OVER, match_timer, winner_team)
+
+
+func _server_return_to_lobby() -> void:
+	lobby_locked = false
+	rpc_return_to_lobby.rpc()
+	_broadcast_lobby()
+
+
+func _alive_human_count() -> int:
+	return _count_alive_role("human")
+
+
+func _alive_elder_count() -> int:
+	return _count_alive_role("elder_vampire")
+
+
+func _alive_familiar_count() -> int:
+	return _count_alive_role("familiar")
+
+
+func _count_alive_role(role_id: String) -> int:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return 0
+	var units_root: Node = world.get_node_or_null("Units")
+	if units_root == null:
+		return 0
+	var count: int = 0
+	for child: Node in units_root.get_children():
+		var unit: UnitController = child as UnitController
+		if unit == null or not unit.is_alive or unit.is_queued_for_deletion():
+			continue
+		if unit.role_id == role_id:
+			count += 1
+	return count
+
+
+func _init_scoreboard() -> void:
+	scoreboard.clear()
+	for peer_id: int in _sorted_peer_ids():
+		_ensure_score_row(peer_id)
+	_refresh_scoreboard_teams()
+	rpc_scoreboard_updated.rpc(scoreboard)
+
+
+func _refresh_scoreboard_teams() -> void:
+	for key: Variant in scoreboard.keys():
+		var peer_id: int = int(key)
+		if not players.has(peer_id):
+			continue
+		var row: Dictionary = scoreboard[peer_id]
+		row["team"] = int((players[peer_id] as Dictionary).get("team", Team.HUMAN))
+		scoreboard[peer_id] = row
+
+
+func _ensure_score_row(peer_id: int) -> void:
+	if peer_id <= 0:
+		return
+	if scoreboard.has(peer_id):
+		return
+	var player_name: String = "Player"
+	var team: int = Team.HUMAN
+	if players.has(peer_id):
+		var entry: Dictionary = players[peer_id]
+		player_name = str(entry.get("name", "Player"))
+		var assigned_team: int = int(entry.get("team", Team.HUMAN))
+		if assigned_team == Team.HUMAN or assigned_team == Team.VAMPIRE:
+			team = assigned_team
+	scoreboard[peer_id] = {
+		"name": player_name,
+		"team": team,
+		"kills": 0,
+		"conversions": 0,
+		"buildings_destroyed": 0,
+		"gold_earned": 0,
+		"survival_time": 0.0,
+		"survival_frozen": false,
+	}
+
+
+func _tick_survival(delta: float) -> void:
+	for key: Variant in scoreboard.keys():
+		var peer_id: int = int(key)
+		var row: Dictionary = scoreboard[peer_id]
+		if bool(row.get("survival_frozen", false)):
+			continue
+		row["survival_time"] = float(row.get("survival_time", 0.0)) + delta
+		scoreboard[peer_id] = row
+
+
+func _freeze_survival(peer_id: int) -> void:
+	if not scoreboard.has(peer_id):
+		return
+	var row: Dictionary = scoreboard[peer_id]
+	row["survival_frozen"] = true
+	scoreboard[peer_id] = row
+
+
+func _combat_manager() -> CombatManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/CombatManager") as CombatManager
+
+
+func _building_manager() -> BuildingManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/BuildingManager") as BuildingManager
+
+
+func _economy_manager() -> EconomyManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/EconomyManager") as EconomyManager
+
+
 func _reset_to_menu(message: String) -> void:
 	match_state = MatchState.MAIN_MENU
 	players.clear()
@@ -630,5 +1076,9 @@ func _reset_to_menu(message: String) -> void:
 	local_lumber = 0
 	local_gold = 0
 	match_config.clear()
+	scoreboard.clear()
+	_pending_familiar_respawns.clear()
+	_blood_pact_shattered = false
+	_match_elapsed = 0.0
 	disconnect_message = message
 	lobby_updated.emit()

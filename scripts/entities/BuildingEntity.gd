@@ -30,6 +30,8 @@ var _hp_fill: MeshInstance3D = null
 var _progress_root: Node3D = null
 var _progress_fill: MeshInstance3D = null
 var _data: BuildingData = null
+var _combat_manager: CombatManager = null
+var _attack_cd_left: float = 0.0
 
 
 func _ready() -> void:
@@ -37,6 +39,14 @@ func _ready() -> void:
 	collision_mask = 0
 	_ensure_visuals()
 	refresh_visuals()
+	if _combat_manager == null:
+		var world: Node = get_tree().current_scene
+		if world != null:
+			bind_combat(world.get_node_or_null("Systems/CombatManager") as CombatManager)
+
+
+func bind_combat(combat: CombatManager) -> void:
+	_combat_manager = combat
 
 
 func configure(record: Dictionary) -> void:
@@ -168,6 +178,29 @@ func refresh_visuals() -> void:
 		progress_ratio = clampf(1.0 - (upgrade_left / upgrade_total), 0.0, 1.0)
 	_progress_fill.scale = Vector3(maxf(progress_ratio, 0.02), 1.0, 1.0)
 	_progress_fill.position = Vector3((-PROGRESS_BAR_WIDTH * 0.5) + (PROGRESS_BAR_WIDTH * progress_ratio * 0.5), 0.0, 0.02)
+
+
+func _physics_process(delta: float) -> void:
+	if multiplayer.multiplayer_peer != null and not multiplayer.is_server():
+		return
+	if constructing or _combat_manager == null:
+		return
+	if _data == null:
+		_data = GameDatabase.get_building(data_id)
+	if _data == null or _data.attack_damage <= 0.0:
+		return
+	_attack_cd_left = maxf(_attack_cd_left - delta, 0.0)
+	if _attack_cd_left > 0.0:
+		return
+	var target: UnitController = _combat_manager.closest_enemy_in_range(
+		footprint_center(),
+		_data.attack_range,
+		team
+	)
+	if target == null:
+		return
+	_combat_manager.apply_tower_attack(self, target)
+	_attack_cd_left = _data.attack_cooldown
 
 
 func _process(delta: float) -> void:

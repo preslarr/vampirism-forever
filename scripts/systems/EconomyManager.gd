@@ -103,6 +103,7 @@ func request_debug_resources() -> void:
 	_ensure_player(peer_id)
 	_player_lumber[peer_id] = int(_player_lumber[peer_id]) + DEBUG_RESOURCE_GRANT
 	_player_gold[peer_id] = int(_player_gold[peer_id]) + DEBUG_RESOURCE_GRANT
+	GameManager.note_gold_earned(peer_id, DEBUG_RESOURCE_GRANT)
 	_sync_resources(peer_id)
 
 
@@ -143,7 +144,25 @@ func add_resources(peer_id: int, lumber: int, gold: int) -> void:
 	_ensure_player(peer_id)
 	_player_lumber[peer_id] = int(_player_lumber[peer_id]) + lumber
 	_player_gold[peer_id] = int(_player_gold[peer_id]) + gold
+	if gold > 0:
+		GameManager.note_gold_earned(peer_id, gold)
 	_sync_resources(peer_id)
+
+
+func reset_converted_familiar(peer_id: int) -> void:
+	if not _is_authority():
+		return
+	_player_lumber[peer_id] = GameManager.FAMILIAR_START_LUMBER
+	_player_gold[peer_id] = GameManager.FAMILIAR_START_GOLD
+	_gold_frac[peer_id] = 0.0
+	_shop_ranks.erase(peer_id)
+	_shop_cooldowns.erase(peer_id)
+	_ensure_shop_state(peer_id)
+	_vial_left.erase(peer_id)
+	_vial_remaining_heal.erase(peer_id)
+	GameManager.note_gold_earned(peer_id, GameManager.FAMILIAR_START_GOLD)
+	_sync_resources(peer_id)
+	_sync_shop_state(peer_id)
 
 
 func lumber_of(peer_id: int) -> int:
@@ -455,6 +474,8 @@ func _tick_building_income() -> void:
 		if lumber_gain != 0 or gold_gain != 0:
 			_player_lumber[peer_id] = int(_player_lumber[peer_id]) + lumber_gain
 			_player_gold[peer_id] = int(_player_gold[peer_id]) + gold_gain
+			if gold_gain > 0:
+				GameManager.note_gold_earned(peer_id, gold_gain)
 			_sync_resources(peer_id)
 
 

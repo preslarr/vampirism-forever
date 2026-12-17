@@ -96,6 +96,27 @@ func is_walkable(cell: Vector2i) -> bool:
 	return in_bounds(cell) and not is_walk_solid(cell)
 
 
+func occupy_footprint(origin: Vector2i, footprint: Vector2i, building_id: int) -> void:
+	for offset_y: int in range(footprint.y):
+		for offset_x: int in range(footprint.x):
+			var cell: Vector2i = origin + Vector2i(offset_x, offset_y)
+			if not in_bounds(cell):
+				continue
+			building_occupancy[cell] = building_id
+			set_cell(cell, CellType.BUILDING)
+
+
+func release_footprint(origin: Vector2i, footprint: Vector2i) -> void:
+	for offset_y: int in range(footprint.y):
+		for offset_x: int in range(footprint.x):
+			var cell: Vector2i = origin + Vector2i(offset_x, offset_y)
+			if not in_bounds(cell):
+				continue
+			building_occupancy.erase(cell)
+			if get_cell(cell) == CellType.BUILDING:
+				set_cell(cell, CellType.GROUND)
+
+
 func has_building_at(cell: Vector2i) -> bool:
 	return building_occupancy.has(cell)
 

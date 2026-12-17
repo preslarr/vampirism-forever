@@ -55,6 +55,8 @@ func disconnect_session() -> void:
 func has_active_peer() -> bool:
 	if multiplayer.multiplayer_peer == null:
 		return false
+	if multiplayer.multiplayer_peer is OfflineMultiplayerPeer:
+		return false
 	return multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_DISCONNECTED
 
 

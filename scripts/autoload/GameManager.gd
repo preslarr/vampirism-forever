@@ -234,6 +234,7 @@ func rpc_client_world_ready() -> void:
 	if match_state != MatchState.LOADING:
 		return
 	ready_peers[sender_id] = true
+	_send_building_snapshot(sender_id)
 	_try_begin_headstart(false)
 
 
@@ -244,8 +245,8 @@ func rpc_match_state_changed(state: int, timer: float, winner: int) -> void:
 	match_timer = timer
 	winner_team = winner
 	if match_state == MatchState.HEADSTART:
-		_apply_starting_resources()
 		if previous_state != MatchState.HEADSTART:
+			_apply_starting_resources()
 			_last_countdown_second = -1
 		_maybe_emit_countdown()
 	if match_state == MatchState.HUNT or match_state == MatchState.MATCH_OVER:
@@ -377,6 +378,7 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_spawned_match_units = true
 	_state_sync_left = STATE_SYNC_INTERVAL
 	_last_countdown_second = -1
+	_begin_building_match()
 	rpc_match_state_changed.rpc(MatchState.HEADSTART, float(headstart_seconds), -1)
 
 
@@ -565,6 +567,24 @@ func _apply_starting_resources() -> void:
 	else:
 		local_lumber = HUMAN_START_LUMBER
 		local_gold = HUMAN_START_GOLD
+
+
+func _begin_building_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var building_manager: BuildingManager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
+	if building_manager != null:
+		building_manager.begin_match()
+
+
+func _send_building_snapshot(peer_id: int) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var building_manager: BuildingManager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
+	if building_manager != null:
+		building_manager.send_snapshot_to(peer_id)
 
 
 func _open_world_sanctum_gates() -> void:

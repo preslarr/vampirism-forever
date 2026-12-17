@@ -1,10 +1,14 @@
 extends Control
 
+signal upgrade_requested()
+signal sell_requested()
+
 const TOP_BAR_HEIGHT: float = 52.0
 const BOTTOM_BAR_HEIGHT: float = 132.0
 const ABILITY_LABELS: Array[String] = ["Q", "W", "E", "R"]
 
 var selected_unit: UnitController = null
+var selected_building: BuildingEntity = null
 
 var _phase_label: Label = null
 var _alive_label: Label = null
@@ -20,6 +24,13 @@ var _xp_bar: ProgressBar = null
 var _xp_label: Label = null
 var _ability_slots: Array[PanelContainer] = []
 var _building_inspector: PanelContainer = null
+var _building_name_label: Label = null
+var _building_hp_label: Label = null
+var _building_status_label: Label = null
+var _upgrade_button: Button = null
+var _sell_button: Button = null
+var _toast_label: Label = null
+var _toast_left: float = 0.0
 var _countdown_label: Label = null
 var _top_bar: PanelContainer = null
 var _bottom_bar: PanelContainer = null
@@ -39,8 +50,25 @@ func set_selected_unit(unit: UnitController) -> void:
 	_refresh_unit_panel()
 
 
-func _process(_delta: float) -> void:
+func set_selected_building(building: BuildingEntity) -> void:
+	selected_building = building
+	_refresh_building_inspector()
+
+
+func show_toast(message: String) -> void:
+	if _toast_label == null:
+		return
+	_toast_label.text = message
+	_toast_label.visible = true
+	_toast_left = 2.5
+
+
+func _process(delta: float) -> void:
 	_refresh()
+	if _toast_left > 0.0:
+		_toast_left -= delta
+		if _toast_left <= 0.0 and _toast_label != null:
+			_toast_label.visible = false
 
 
 func _build_ui() -> void:
@@ -138,9 +166,41 @@ func _build_ui() -> void:
 
 	var inspector_column: VBoxContainer = VBoxContainer.new()
 	inspector_column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inspector_column.add_theme_constant_override("separation", 4)
 	_building_inspector.add_child(inspector_column)
-	inspector_column.add_child(_make_label("Building Inspector", 15))
-	inspector_column.add_child(_make_label("Select a building", 13))
+	_building_name_label = _make_label("Building", 15)
+	inspector_column.add_child(_building_name_label)
+	_building_hp_label = _make_label("HP —", 13)
+	inspector_column.add_child(_building_hp_label)
+	_building_status_label = _make_label("", 12)
+	inspector_column.add_child(_building_status_label)
+	var inspector_buttons: HBoxContainer = HBoxContainer.new()
+	inspector_buttons.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inspector_buttons.add_theme_constant_override("separation", 6)
+	inspector_column.add_child(inspector_buttons)
+	_upgrade_button = Button.new()
+	_upgrade_button.text = "Upgrade (U)"
+	_upgrade_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_upgrade_button.pressed.connect(_on_upgrade_pressed)
+	inspector_buttons.add_child(_upgrade_button)
+	_sell_button = Button.new()
+	_sell_button.text = "Sell (Del)"
+	_sell_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sell_button.pressed.connect(_on_sell_pressed)
+	inspector_buttons.add_child(_sell_button)
+
+	_toast_label = Label.new()
+	_toast_label.visible = false
+	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_toast_label.offset_left = -220.0
+	_toast_label.offset_right = 220.0
+	_toast_label.offset_top = 64.0
+	_toast_label.offset_bottom = 96.0
+	_toast_label.add_theme_font_size_override("font_size", 16)
+	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.82, 0.45))
+	_toast_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_toast_label)
 
 	_countdown_label = Label.new()
 	_countdown_label.visible = false
@@ -161,12 +221,16 @@ func _refresh() -> void:
 	_phase_label.text = _phase_text()
 	_alive_label.text = "Humans %d    Vampires %d" % [_count_alive(GameManager.Team.HUMAN), _count_alive(GameManager.Team.VAMPIRE)]
 	_resource_label.text = "Lumber %d    Gold %d" % [GameManager.local_lumber, GameManager.local_gold]
-	if OS.is_debug_build() and GameManager.match_state == GameManager.MatchState.HEADSTART and multiplayer.is_server():
-		_debug_label.text = "F8 skip"
+	if OS.is_debug_build() and (not NetworkManager.has_active_peer() or multiplayer.is_server()):
+		var debug_bits: Array[String] = ["F7 +500"]
+		if GameManager.match_state == GameManager.MatchState.HEADSTART:
+			debug_bits.append("F8 skip")
+		_debug_label.text = "  ".join(debug_bits)
 		_debug_label.visible = true
 	else:
 		_debug_label.visible = false
 	_refresh_unit_panel()
+	_refresh_building_inspector()
 	_refresh_countdown()
 
 
@@ -179,7 +243,6 @@ func _refresh_unit_panel() -> void:
 		_hp_bar.value = 0.0
 		_hp_label.text = "HP —"
 		_xp_row.visible = false
-		_building_inspector.visible = false
 		return
 
 	var stats: UnitStatsData = GameDatabase.get_unit(selected_unit.role_id)
@@ -202,7 +265,49 @@ func _refresh_unit_panel() -> void:
 		_xp_bar.max_value = maxf(xp_needed, 1.0)
 		_xp_bar.value = clampf(selected_unit.xp, 0.0, xp_needed)
 		_xp_label.text = "%d / %d" % [int(selected_unit.xp), int(xp_needed)]
-	_building_inspector.visible = false
+
+
+func _refresh_building_inspector() -> void:
+	if _building_inspector == null:
+		return
+	if selected_building == null or not is_instance_valid(selected_building):
+		selected_building = null
+		_building_inspector.visible = false
+		return
+	_building_inspector.visible = true
+	var data: BuildingData = GameDatabase.get_building(selected_building.data_id)
+	var display_name: String = selected_building.data_id
+	if data != null:
+		display_name = data.display_name
+	_building_name_label.text = display_name
+	_building_hp_label.text = "HP %d / %d" % [int(round(selected_building.hp)), int(round(selected_building.max_hp))]
+	var status: String = ""
+	if selected_building.constructing:
+		status = "Constructing"
+	elif selected_building.upgrading:
+		status = "Upgrading"
+	_building_status_label.text = status
+	var local_peer: int = 1
+	if NetworkManager.has_active_peer():
+		local_peer = multiplayer.get_unique_id()
+	var owns: bool = selected_building.owner_peer_id == local_peer
+	var can_upgrade: bool = owns and data != null and not data.upgrade_to_id.is_empty() and not selected_building.constructing and not selected_building.upgrading
+	_upgrade_button.visible = can_upgrade
+	_upgrade_button.disabled = not can_upgrade
+	if can_upgrade and data != null:
+		var next_data: BuildingData = GameDatabase.get_building(data.upgrade_to_id)
+		if next_data != null:
+			_upgrade_button.text = "Upgrade (U) %dL %dG" % [next_data.lumber_cost, next_data.gold_cost]
+	_sell_button.visible = owns and not selected_building.upgrading
+	_sell_button.disabled = not _sell_button.visible
+
+
+func _on_upgrade_pressed() -> void:
+	upgrade_requested.emit()
+
+
+func _on_sell_pressed() -> void:
+	sell_requested.emit()
 
 
 func _refresh_countdown() -> void:

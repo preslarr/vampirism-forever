@@ -1,0 +1,63 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="res://scripts/systems/GameWorld.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/camera/IsometricCamera.gd" id="2"]
+[ext_resource type="Script" path="res://scripts/systems/GridManager.gd" id="3"]
+[ext_resource type="Script" path="res://scripts/systems/PathfindingManager.gd" id="4"]
+
+[node name="GameWorld" type="Node3D"]
+script = ExtResource("1")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+
+[node name="IsometricCamera" type="Node3D" parent="."]
+script = ExtResource("2")
+
+[node name="Camera3D" type="Camera3D" parent="IsometricCamera"]
+fov = 42.0
+current = true
+
+[node name="MapRoot" type="Node3D" parent="."]
+
+[node name="Systems" type="Node" parent="."]
+
+[node name="GridManager" type="Node" parent="Systems"]
+script = ExtResource("3")
+
+[node name="PathfindingManager" type="Node" parent="Systems"]
+script = ExtResource("4")
+
+[node name="BuildingManager" type="Node" parent="Systems"]
+
+[node name="EconomyManager" type="Node" parent="Systems"]
+
+[node name="CombatManager" type="Node" parent="Systems"]
+
+[node name="AbilityManager" type="Node" parent="Systems"]
+
+[node name="FogOfWarManager" type="Node" parent="Systems"]
+
+[node name="Units" type="Node3D" parent="."]
+
+[node name="UnitSpawner" type="MultiplayerSpawner" parent="."]
+
+[node name="Buildings" type="Node3D" parent="."]
+
+[node name="VFX" type="Node3D" parent="."]
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="HUD" type="Control" parent="UI"]
+mouse_filter = 2
+anchor_right = 1.0
+anchor_bottom = 1.0
+
+[node name="UiStub" type="Button" parent="UI/HUD"]
+mouse_filter = 0
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 156.0
+offset_bottom = 56.0
+text = "UI Stub"

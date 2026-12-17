@@ -1,16 +1,18 @@
 class_name UnitController
 extends CharacterBody3D
 
-enum MoveState { IDLE, MOVING, REPAIRING, ATTACKING_BUILDING, HARVESTING }
-enum CommandKind { NONE, MOVE, REPAIR, ATTACK_BUILDING, HARVEST }
+enum MoveState { IDLE, MOVING, REPAIRING, ATTACKING_BUILDING, ATTACKING_UNIT, HARVESTING }
+enum CommandKind { NONE, MOVE, REPAIR, ATTACK_BUILDING, ATTACK_UNIT, HARVEST }
 
 const ARRIVE_DISTANCE: float = 0.18
 const SEPARATION_RADIUS_PAD: float = 0.05
 const INTERP_SPEED: float = 14.0
 const SNAP_DISTANCE: float = 8.0
+const CHASE_REPATH_SEC: float = 0.25
 
 @export var role_id: String = "human"
 @export var owner_peer_id: int = 1
+@export var unit_id: int = 1
 
 var is_alive: bool = true
 var collision_radius: float = 0.6
@@ -20,19 +22,32 @@ var grid_manager: GridManager = null
 var pathfinding: PathfindingManager = null
 var building_manager: BuildingManager = null
 var economy_manager: EconomyManager = null
+var combat_manager: CombatManager = null
 var attack_range: float = 2.0
 var attack_damage: float = 10.0
+var attack_cooldown: float = 1.2
+var is_ranged: bool = false
+var projectile_speed: float = 30.0
 var armor: float = 0.0
 var siege_mult: float = 1.0
+var lifesteal_percent: float = 0.0
 var team: int = 0
 var hp: float = 150.0
 var max_hp: float = 150.0
 var level: int = 1
 var xp: float = 0.0
+var skill_points: int = 0
+var ability_ranks: Array[int] = [0, 0, 0, 0]
 var anim_state: int = 0
 var buff_flags: int = 0
 var net_pos: Vector3 = Vector3.ZERO
 var net_yaw: float = 0.0
+var invuln_left: float = 0.0
+var slow_left: float = 0.0
+var slow_percent: float = 0.0
+var last_attacker_peer_id: int = -1
+var last_attacker_unit_id: int = -1
+var spawn_snapshot: Dictionary = {}
 
 var _waypoints: PackedVector3Array = PackedVector3Array()
 var _waypoint_index: int = 0
@@ -42,8 +57,11 @@ var _synchronizer: MultiplayerSynchronizer = null
 var _command_kind: CommandKind = CommandKind.NONE
 var _command_target: Vector3 = Vector3.ZERO
 var _target_building_id: int = -1
+var _target_unit_id: int = -1
 var _harvest_cell: Vector2i = Vector2i(-1, -1)
 var _pending_building_action: MoveState = MoveState.IDLE
+var _attack_cd_left: float = 0.0
+var _chase_repath_left: float = 0.0
 
 
 func _enter_tree() -> void:
@@ -53,16 +71,11 @@ func _enter_tree() -> void:
 
 func _ready() -> void:
 	motion_mode = MOTION_MODE_FLOATING
-	_stats = GameDatabase.get_unit(role_id)
-	if _stats != null:
-		move_speed = _stats.move_speed
-		collision_radius = _stats.collision_radius
-		team = _stats.team
-		max_hp = _stats.max_hp
-		hp = max_hp
-		attack_range = _stats.attack_range
-		attack_damage = _stats.attack_damage
-		armor = _stats.armor
+	if unit_id <= 0:
+		unit_id = owner_peer_id
+	_apply_base_stats()
+	if not spawn_snapshot.is_empty():
+		apply_saved_progress(spawn_snapshot)
 	collision_layer = 2 if role_id == "human" or role_id == "slayer" else 4
 	collision_mask = 1 | 8 | 16 | 32
 	_build_body()
@@ -80,8 +93,53 @@ func bind_world(grid: GridManager, pathfinder: PathfindingManager) -> void:
 	if world != null:
 		building_manager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
 		economy_manager = world.get_node_or_null("Systems/EconomyManager") as EconomyManager
+		combat_manager = world.get_node_or_null("Systems/CombatManager") as CombatManager
 	if grid_manager != null and not grid_manager.grid_changed.is_connected(_on_grid_changed):
 		grid_manager.grid_changed.connect(_on_grid_changed)
+
+
+func apply_saved_progress(snapshot: Dictionary) -> void:
+	level = int(snapshot.get("level", level))
+	xp = float(snapshot.get("xp", xp))
+	skill_points = int(snapshot.get("skill_points", skill_points))
+	max_hp = float(snapshot.get("max_hp", max_hp))
+	hp = max_hp
+	attack_damage = float(snapshot.get("attack_damage", attack_damage))
+	armor = float(snapshot.get("armor", armor))
+	move_speed = float(snapshot.get("move_speed", move_speed))
+	siege_mult = float(snapshot.get("siege_mult", siege_mult))
+	var ranks_variant: Variant = snapshot.get("ability_ranks", ability_ranks)
+	if ranks_variant is Array:
+		ability_ranks = []
+		for rank_variant: Variant in ranks_variant:
+			ability_ranks.append(int(rank_variant))
+		while ability_ranks.size() < 4:
+			ability_ranks.append(0)
+
+
+func progress_snapshot() -> Dictionary:
+	return {
+		"level": level,
+		"xp": xp,
+		"skill_points": skill_points,
+		"max_hp": max_hp,
+		"attack_damage": attack_damage,
+		"armor": armor,
+		"move_speed": move_speed,
+		"siege_mult": siege_mult,
+		"ability_ranks": ability_ranks.duplicate(),
+	}
+
+
+func apply_slow(percent: float, duration: float) -> void:
+	slow_percent = maxf(slow_percent, percent)
+	slow_left = maxf(slow_left, duration)
+
+
+func effective_move_speed() -> float:
+	if slow_left > 0.0:
+		return move_speed * maxf(1.0 - slow_percent, 0.05)
+	return move_speed
 
 
 func _world_node() -> Node:
@@ -105,6 +163,7 @@ func command_move(target_pos: Vector3) -> void:
 	_command_kind = CommandKind.MOVE
 	_command_target = target_pos
 	_target_building_id = -1
+	_target_unit_id = -1
 	_harvest_cell = Vector2i(-1, -1)
 	_pending_building_action = MoveState.IDLE
 	if economy_manager != null:
@@ -119,6 +178,7 @@ func command_harvest(tree_cell: Vector2i) -> void:
 		return
 	_command_kind = CommandKind.HARVEST
 	_target_building_id = -1
+	_target_unit_id = -1
 	_harvest_cell = tree_cell
 	_command_target = grid_manager.cell_to_world(tree_cell)
 	_pending_building_action = MoveState.HARVESTING
@@ -137,6 +197,7 @@ func command_repair(building_id: int) -> void:
 		return
 	_command_kind = CommandKind.REPAIR
 	_target_building_id = building_id
+	_target_unit_id = -1
 	_harvest_cell = Vector2i(-1, -1)
 	_command_target = building.footprint_center()
 	_pending_building_action = MoveState.REPAIRING
@@ -157,6 +218,7 @@ func command_attack_building(building_id: int) -> void:
 		return
 	_command_kind = CommandKind.ATTACK_BUILDING
 	_target_building_id = building_id
+	_target_unit_id = -1
 	_harvest_cell = Vector2i(-1, -1)
 	_command_target = building.footprint_center()
 	_pending_building_action = MoveState.ATTACKING_BUILDING
@@ -169,9 +231,31 @@ func command_attack_building(building_id: int) -> void:
 	_follow_path_to(_command_target)
 
 
+func command_attack_unit(target_unit_id: int) -> void:
+	if not is_alive or combat_manager == null:
+		return
+	var target: UnitController = combat_manager.find_unit(target_unit_id)
+	if target == null or not target.is_alive or target.team == team:
+		return
+	_command_kind = CommandKind.ATTACK_UNIT
+	_target_unit_id = target_unit_id
+	_target_building_id = -1
+	_harvest_cell = Vector2i(-1, -1)
+	_command_target = target.global_position
+	_pending_building_action = MoveState.ATTACKING_UNIT
+	if economy_manager != null:
+		economy_manager.clear_harvest(self)
+	if _in_unit_attack_range(target):
+		move_state = MoveState.ATTACKING_UNIT
+		_waypoints = PackedVector3Array()
+		return
+	_follow_path_to(_command_target)
+
+
 func command_stop() -> void:
 	_command_kind = CommandKind.NONE
 	_target_building_id = -1
+	_target_unit_id = -1
 	_harvest_cell = Vector2i(-1, -1)
 	_pending_building_action = MoveState.IDLE
 	if economy_manager != null:
@@ -201,7 +285,29 @@ func rpc_cmd_move(target_pos: Vector3, attack_move: bool) -> void:
 		var state: int = GameManager.match_state
 		if state != GameManager.MatchState.HEADSTART and state != GameManager.MatchState.HUNT:
 			return
+	var _ignored_attack_move: bool = attack_move
 	command_move(target_pos)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_cmd_attack_unit(target_unit_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != owner_peer_id:
+		return
+	if not is_alive:
+		return
+	if not _match_allows_commands():
+		return
+	if combat_manager == null:
+		return
+	var target: UnitController = combat_manager.find_unit(target_unit_id)
+	if target == null or not target.is_alive or target.team == team:
+		return
+	command_attack_unit(target_unit_id)
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -259,6 +365,9 @@ func rpc_cmd_harvest_tree(tree_cell: Vector2i) -> void:
 func _physics_process(delta: float) -> void:
 	if not multiplayer.is_server():
 		return
+	_tick_status(delta)
+	if combat_manager != null:
+		combat_manager.tick_unit_regen(self, delta)
 	if not is_alive:
 		velocity = Vector3.ZERO
 		_publish_net_state()
@@ -270,7 +379,13 @@ func _physics_process(delta: float) -> void:
 		_publish_net_state()
 		return
 	if move_state == MoveState.ATTACKING_BUILDING:
-		_tick_attack_building()
+		_tick_attack_building(delta)
+		_apply_separation(delta)
+		_clamp_to_walkable()
+		_publish_net_state()
+		return
+	if move_state == MoveState.ATTACKING_UNIT:
+		_tick_attack_unit(delta)
 		_apply_separation(delta)
 		_clamp_to_walkable()
 		_publish_net_state()
@@ -287,6 +402,7 @@ func _physics_process(delta: float) -> void:
 			if (
 				move_state != MoveState.REPAIRING
 				and move_state != MoveState.ATTACKING_BUILDING
+				and move_state != MoveState.ATTACKING_UNIT
 				and move_state != MoveState.HARVESTING
 				and move_state != MoveState.MOVING
 			):
@@ -313,11 +429,12 @@ func _physics_process(delta: float) -> void:
 		to_target = Vector3(target.x - global_position.x, 0.0, target.z - global_position.z)
 
 	var direction: Vector3 = to_target.normalized()
-	velocity = direction * move_speed
+	var speed: float = effective_move_speed()
+	velocity = direction * speed
 	velocity += _separation_vector()
 	velocity.y = 0.0
-	if velocity.length() > move_speed:
-		velocity = velocity.normalized() * move_speed
+	if velocity.length() > speed:
+		velocity = velocity.normalized() * speed
 	var previous: Vector3 = global_position
 	move_and_slide()
 	global_position.y = collision_radius + 0.7
@@ -343,6 +460,29 @@ func _process(delta: float) -> void:
 		_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, 0.0, weight)
 
 
+func _apply_base_stats() -> void:
+	_stats = GameDatabase.get_unit(role_id)
+	if _stats == null:
+		return
+	move_speed = _stats.move_speed
+	collision_radius = _stats.collision_radius
+	team = _stats.team
+	max_hp = _stats.max_hp
+	hp = max_hp
+	attack_range = _stats.attack_range
+	attack_damage = _stats.attack_damage
+	attack_cooldown = _stats.attack_cooldown
+	is_ranged = _stats.is_ranged
+	projectile_speed = _stats.projectile_speed
+	armor = _stats.armor
+	if _stats.can_level:
+		ability_ranks = [1, 0, 0, 0]
+		skill_points = 0
+	else:
+		ability_ranks = [0, 0, 0, 0]
+		skill_points = 0
+
+
 func _configure_synchronizer() -> void:
 	_synchronizer = get_node_or_null("MultiplayerSynchronizer") as MultiplayerSynchronizer
 	if _synchronizer == null:
@@ -362,6 +502,9 @@ func _configure_synchronizer() -> void:
 	_add_sync_property(config, "move_speed")
 	_add_sync_property(config, "siege_mult")
 	_add_sync_property(config, "level")
+	_add_sync_property(config, "xp")
+	_add_sync_property(config, "skill_points")
+	_add_sync_property(config, "is_alive")
 	_add_sync_property(config, "anim_state")
 	_add_sync_property(config, "buff_flags")
 	_synchronizer.replication_config = config
@@ -439,6 +582,7 @@ func _follow_path_to(target_pos: Vector3) -> void:
 	if blocking_building_id != -1 and allow_siege:
 		_command_kind = CommandKind.ATTACK_BUILDING
 		_target_building_id = blocking_building_id
+		_target_unit_id = -1
 		_pending_building_action = MoveState.ATTACKING_BUILDING
 		var blocking: BuildingEntity = null
 		if building_manager != null:
@@ -465,6 +609,12 @@ func _try_begin_pending_building_action() -> void:
 		var attack_building: BuildingEntity = _current_building()
 		if attack_building != null and attack_building.distance_to_unit(global_position) <= attack_range + 0.35:
 			move_state = MoveState.ATTACKING_BUILDING
+			_pending_building_action = MoveState.IDLE
+			return
+	if _pending_building_action == MoveState.ATTACKING_UNIT:
+		var target: UnitController = _current_target_unit()
+		if target != null and _in_unit_attack_range(target):
+			move_state = MoveState.ATTACKING_UNIT
 			_pending_building_action = MoveState.IDLE
 			return
 	if _pending_building_action == MoveState.HARVESTING:
@@ -519,7 +669,7 @@ func _distance_to_tree(tree_cell: Vector2i) -> float:
 	return Vector2(global_position.x - tree_pos.x, global_position.z - tree_pos.z).length()
 
 
-func _tick_attack_building() -> void:
+func _tick_attack_building(delta: float) -> void:
 	velocity = Vector3.ZERO
 	var building: BuildingEntity = _current_building()
 	if building == null:
@@ -530,12 +680,66 @@ func _tick_attack_building() -> void:
 		_follow_path_to(building.footprint_center())
 		return
 	_face_direction(building.global_position - global_position)
+	_attack_cd_left = maxf(_attack_cd_left - delta, 0.0)
+	if _attack_cd_left > 0.0 or combat_manager == null:
+		return
+	combat_manager.apply_building_attack(self, building.building_id)
+	_attack_cd_left = attack_cooldown
+
+
+func _tick_attack_unit(delta: float) -> void:
+	velocity = Vector3.ZERO
+	var target: UnitController = _current_target_unit()
+	if target == null or not target.is_alive:
+		command_stop()
+		return
+	if not _in_unit_attack_range(target):
+		_chase_repath_left -= delta
+		if _chase_repath_left <= 0.0:
+			_chase_repath_left = CHASE_REPATH_SEC
+			_pending_building_action = MoveState.ATTACKING_UNIT
+			_command_target = target.global_position
+			_follow_path_to(_command_target)
+		return
+	_face_direction(target.global_position - global_position)
+	_attack_cd_left = maxf(_attack_cd_left - delta, 0.0)
+	if _attack_cd_left > 0.0 or combat_manager == null:
+		return
+	combat_manager.apply_unit_attack(self, target)
+	_attack_cd_left = attack_cooldown
+
+
+func _in_unit_attack_range(target: UnitController) -> bool:
+	if target == null:
+		return false
+	var distance: float = Vector2(
+		global_position.x - target.global_position.x,
+		global_position.z - target.global_position.z
+	).length()
+	return distance <= attack_range + target.collision_radius
 
 
 func _current_building() -> BuildingEntity:
 	if building_manager == null or _target_building_id < 0:
 		return null
 	return building_manager.get_building(_target_building_id)
+
+
+func _current_target_unit() -> UnitController:
+	if combat_manager == null or _target_unit_id < 0:
+		return null
+	return combat_manager.find_unit(_target_unit_id)
+
+
+func _tick_status(delta: float) -> void:
+	if invuln_left > 0.0:
+		invuln_left = maxf(invuln_left - delta, 0.0)
+	if slow_left > 0.0:
+		slow_left = maxf(slow_left - delta, 0.0)
+		if slow_left <= 0.0:
+			slow_percent = 0.0
+	if _attack_cd_left > 0.0 and move_state != MoveState.ATTACKING_BUILDING and move_state != MoveState.ATTACKING_UNIT:
+		_attack_cd_left = maxf(_attack_cd_left - delta, 0.0)
 
 
 func _on_grid_changed(cell: Vector2i) -> void:
@@ -553,6 +757,8 @@ func _on_grid_changed(cell: Vector2i) -> void:
 		command_repair(_target_building_id)
 	elif _command_kind == CommandKind.ATTACK_BUILDING:
 		command_attack_building(_target_building_id)
+	elif _command_kind == CommandKind.ATTACK_UNIT:
+		command_attack_unit(_target_unit_id)
 	elif _command_kind == CommandKind.HARVEST:
 		command_harvest(_harvest_cell)
 	elif _command_kind == CommandKind.MOVE:

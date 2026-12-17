@@ -10,6 +10,7 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var pathfinding: PathfindingManager = $Systems/PathfindingManager
 @onready var building_manager: BuildingManager = $Systems/BuildingManager
 @onready var economy_manager: EconomyManager = $Systems/EconomyManager
+@onready var combat_manager: CombatManager = $Systems/CombatManager
 @onready var units_root: Node3D = $Units
 @onready var buildings_root: Node3D = $Buildings
 @onready var wards_root: Node3D = $Wards
@@ -19,6 +20,7 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var hud_root: Control = $UI/HUD
 @onready var build_menu: Control = $UI/BuildMenu
 @onready var blood_shop: Control = $UI/BloodShop
+@onready var end_game_panel: Control = $UI/EndGamePanel
 
 var selected_unit: UnitController = null
 var selected_building: BuildingEntity = null
@@ -44,12 +46,15 @@ func _ready() -> void:
 	pathfinding.setup(grid_manager)
 	economy_manager.setup(grid_manager, building_manager, wards_root)
 	building_manager.setup(grid_manager, buildings_root, economy_manager)
+	combat_manager.setup(grid_manager, building_manager, economy_manager)
 	building_manager.action_rejected.connect(_on_building_action_rejected)
 	economy_manager.action_rejected.connect(_on_building_action_rejected)
 	economy_manager.harvest_popup.connect(_on_harvest_popup)
 	_sync_sanctum_gates_to_match_state()
 	units_root.child_entered_tree.connect(_on_unit_entered)
 	GameManager.match_state_updated.connect(_on_match_state_updated)
+	GameManager.combat_banner.connect(_on_combat_banner)
+	GameManager.lobby_updated.connect(_on_lobby_updated)
 	if build_menu.has_signal("building_chosen"):
 		build_menu.connect("building_chosen", _on_building_chosen)
 	if hud_root.has_signal("upgrade_requested"):
@@ -66,6 +71,7 @@ func _ready() -> void:
 		_spawn_test_human()
 		building_manager.begin_sandbox()
 		economy_manager.begin_sandbox()
+		combat_manager.begin_match()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
@@ -172,6 +178,8 @@ func _configure_ui() -> void:
 	build_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 	blood_shop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	blood_shop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	end_game_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	end_game_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
 
 
 func _configure_spawner() -> void:
@@ -188,8 +196,13 @@ func _spawn_unit_from_data(data: Variant) -> Node:
 	unit.name = "Unit_%d" % peer_id
 	unit.role_id = str(info.get("role_id", "human"))
 	unit.owner_peer_id = peer_id
+	unit.unit_id = int(info.get("unit_id", peer_id))
 	var spawn_pos: Vector3 = info.get("position", Vector3.ZERO)
 	unit.position = spawn_pos
+	unit.invuln_left = float(info.get("invuln_sec", 0.0))
+	var snapshot_variant: Variant = info.get("snapshot", {})
+	if snapshot_variant is Dictionary:
+		unit.spawn_snapshot = (snapshot_variant as Dictionary).duplicate(true)
 	return unit
 
 
@@ -211,6 +224,7 @@ func _spawn_test_human() -> void:
 	unit.name = "TestHuman"
 	unit.role_id = "human"
 	unit.owner_peer_id = 1
+	unit.unit_id = 1
 	var spawn: Vector3 = grid_manager.cell_to_world(HUMAN_SPAWN_CELL)
 	unit.position = spawn
 	units_root.add_child(unit)
@@ -238,6 +252,11 @@ func _handle_right_click(screen_pos: Vector2) -> void:
 	if not _ghost_data_id.is_empty():
 		_cancel_ghost()
 		return
+	var unit_hit: Dictionary = _raycast(screen_pos, 2 | 4)
+	if not unit_hit.is_empty():
+		var clicked_unit: UnitController = unit_hit.get("collider") as UnitController
+		if clicked_unit != null and _issue_unit_attack(clicked_unit):
+			return
 	var building_hit: Dictionary = _raycast(screen_pos, 8)
 	if not building_hit.is_empty():
 		var building: BuildingEntity = _building_from_collider(building_hit.get("collider"))
@@ -249,6 +268,19 @@ func _handle_right_click(screen_pos: Vector2) -> void:
 	var world_pos: Vector3 = _world_point_from_screen(screen_pos)
 	_spawn_click_ring(world_pos, Color(0.15, 1.0, 0.2))
 	_command_selected_move(world_pos)
+
+
+func _issue_unit_attack(target: UnitController) -> bool:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		return false
+	if target == null or not target.is_alive or target.team == selected_unit.team:
+		return false
+	_spawn_click_ring(target.global_position, Color(1.0, 0.2, 0.15))
+	if NetworkManager.has_active_peer():
+		selected_unit.rpc_cmd_attack_unit.rpc_id(1, target.unit_id)
+	else:
+		selected_unit.command_attack_unit(target.unit_id)
+	return true
 
 
 func _issue_building_command(building: BuildingEntity) -> bool:
@@ -565,6 +597,18 @@ func _spawn_click_ring(world_pos: Vector3, color: Color) -> void:
 	tween.tween_property(ring, "scale", Vector3(1.8, 1.0, 1.8), 0.9)
 	tween.parallel().tween_property(material, "albedo_color:a", 0.0, 0.9)
 	tween.tween_callback(ring.queue_free)
+
+
+func _on_combat_banner(message: String) -> void:
+	_show_toast(message)
+
+
+func _on_lobby_updated() -> void:
+	if GameManager.local_team != GameManager.Team.HUMAN:
+		_set_build_menu_open(false)
+		_cancel_ghost()
+	if GameManager.local_team != GameManager.Team.VAMPIRE:
+		_set_blood_shop_open(false)
 
 
 func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:

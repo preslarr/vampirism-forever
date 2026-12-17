@@ -262,7 +262,11 @@ func _refresh_unit_panel() -> void:
 	_hp_bar.max_value = maxf(selected_unit.max_hp, 1.0)
 	_hp_bar.value = clampf(selected_unit.hp, 0.0, selected_unit.max_hp)
 	_hp_label.text = "HP %d / %d" % [int(round(selected_unit.hp)), int(round(selected_unit.max_hp))]
-	_stat_label.text = "Dmg %d    Spd %.1f" % [int(round(selected_unit.attack_damage)), selected_unit.move_speed]
+	_stat_label.text = "Dmg %d    Spd %.1f    Arm %d" % [
+		int(round(selected_unit.attack_damage)),
+		selected_unit.move_speed,
+		int(round(selected_unit.armor)),
+	]
 
 	var can_level: bool = stats != null and stats.can_level
 	_xp_row.visible = can_level
@@ -271,7 +275,7 @@ func _refresh_unit_panel() -> void:
 		_level_label.text = "Lv %d" % selected_unit.level
 		_xp_bar.max_value = maxf(xp_needed, 1.0)
 		_xp_bar.value = clampf(selected_unit.xp, 0.0, xp_needed)
-		_xp_label.text = "%d / %d" % [int(selected_unit.xp), int(xp_needed)]
+		_xp_label.text = "%d / %d    SP %d" % [int(selected_unit.xp), int(xp_needed), selected_unit.skill_points]
 
 
 func _refresh_building_inspector() -> void:

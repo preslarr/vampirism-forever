@@ -92,6 +92,61 @@ func send_snapshot_to(peer_id: int) -> void:
 		)
 
 
+func collapse_owned_buildings(peer_id: int) -> void:
+	if not _is_authority():
+		return
+	var ids: Array = _buildings.keys()
+	for building_id_variant: Variant in ids:
+		var building_id: int = int(building_id_variant)
+		if not _buildings.has(building_id):
+			continue
+		var record: Dictionary = _buildings[building_id]
+		if int(record["owner_peer_id"]) != peer_id:
+			continue
+		_remove_building_record(record, true)
+
+
+func server_apply_combat_damage(
+	building_id: int,
+	final_damage: float,
+	_attacker_peer_id: int,
+	_from_vampire: bool
+) -> Dictionary:
+	if not _is_authority():
+		return {"missing": true, "destroyed": false}
+	var record: Dictionary = _record_or_empty(building_id)
+	if record.is_empty():
+		return {"missing": true, "destroyed": false}
+	record["hp"] = maxf(float(record["hp"]) - final_damage, 0.0)
+	record["last_damaged_time"] = Time.get_ticks_msec() / 1000.0
+	_buildings[building_id] = record
+	_apply_record_to_entity(record)
+	_queue_hp_sync(building_id, HP_SYNC_INTERVAL)
+	if float(record["hp"]) > 0.0:
+		return {"missing": false, "destroyed": false, "hp": float(record["hp"])}
+	_remove_building_record(record, true)
+	return {"missing": false, "destroyed": true, "hp": 0.0}
+
+
+func consume_farm_chunks(building_id: int, final_damage: float, gold_cap: int) -> Dictionary:
+	var record: Dictionary = _record_or_empty(building_id)
+	if record.is_empty():
+		return {"gold": 0, "xp": 0.0}
+	var remainder: float = float(record.get("vampire_damage_remainder", 0.0)) + final_damage
+	var gold_from_damage: int = int(record.get("vampire_gold_from_damage", 0))
+	var gold_gain: int = 0
+	var xp_gain: float = 0.0
+	while remainder >= 30.0 and gold_from_damage < gold_cap:
+		remainder -= 30.0
+		gold_gain += 1
+		xp_gain += 2.0
+		gold_from_damage += 1
+	record["vampire_damage_remainder"] = remainder
+	record["vampire_gold_from_damage"] = gold_from_damage
+	_buildings[building_id] = record
+	return {"gold": gold_gain, "xp": xp_gain}
+
+
 func get_building(building_id: int) -> BuildingEntity:
 	if buildings_root == null:
 		return null
@@ -319,6 +374,8 @@ func rpc_building_spawned(
 		"last_damaged_time": -1000.0,
 		"invested_lumber": invested_lumber,
 		"invested_gold": invested_gold,
+		"vampire_damage_remainder": 0.0,
+		"vampire_gold_from_damage": 0,
 	}
 	_buildings[building_id] = record
 	_next_building_id = maxi(_next_building_id, building_id + 1)
@@ -430,6 +487,8 @@ func _server_place(peer_id: int, data_id: String, origin_cell: Vector2i) -> void
 		"last_damaged_time": -1000.0,
 		"invested_lumber": data.lumber_cost,
 		"invested_gold": data.gold_cost,
+		"vampire_damage_remainder": 0.0,
+		"vampire_gold_from_damage": 0,
 	}
 	_buildings[building_id] = record
 	_occupy_record(record)
@@ -552,6 +611,26 @@ func _spawn_entity(record: Dictionary) -> void:
 	var entity: BuildingEntity = scene.instantiate() as BuildingEntity
 	buildings_root.add_child(entity)
 	entity.configure(record)
+	entity.bind_combat(_combat_manager())
+
+
+func _combat_manager() -> CombatManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/CombatManager") as CombatManager
+
+
+func _remove_building_record(record: Dictionary, broadcast: bool) -> void:
+	var building_id: int = int(record["building_id"])
+	_release_record(record)
+	_buildings.erase(building_id)
+	var entity: BuildingEntity = get_building(building_id)
+	if entity != null:
+		entity.queue_free()
+	_repath_units_near_record(record)
+	if broadcast and NetworkManager.has_active_peer():
+		rpc_building_removed.rpc(building_id)
 
 
 func _apply_record_to_entity(record: Dictionary) -> void:

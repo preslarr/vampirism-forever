@@ -164,7 +164,7 @@ func can_place_building(
 			return {"ok": false, "reason": "A unit is standing on the footprint"}
 
 	if data.requires_tree_nearby and not _has_tree_within_chebyshev(origin_cell, footprint, 3):
-		return {"ok": false, "reason": "Requires a tree within 3 cells"}
+		return {"ok": false, "reason": "Woodcutter's Hut must be within 3 cells of a tree"}
 
 	return {"ok": true, "reason": ""}
 

@@ -330,15 +330,27 @@ func _spawn_tree(parent: Node3D, cell: Vector2i) -> void:
 
 
 func _spawn_altar(map_root: Node3D) -> void:
-	var altar: MeshInstance3D = MeshInstance3D.new()
+	var altar: StaticBody3D = StaticBody3D.new()
 	altar.name = "BloodSanctumAltar"
+	altar.collision_layer = 8
+	altar.collision_mask = 0
+	altar.position = Vector3(97.0, 0.0, 97.0)
+	var shape: CollisionShape3D = CollisionShape3D.new()
+	var cylinder: CylinderShape3D = CylinderShape3D.new()
+	cylinder.radius = 0.9
+	cylinder.height = 1.2
+	shape.shape = cylinder
+	shape.position = Vector3(0.0, 0.6, 0.0)
+	altar.add_child(shape)
+	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
 	var mesh: CylinderMesh = CylinderMesh.new()
 	mesh.top_radius = 0.7
 	mesh.bottom_radius = 0.9
 	mesh.height = 1.2
-	altar.mesh = mesh
-	altar.position = Vector3(97.0, 0.6, 97.0)
-	altar.material_override = _material(Color(0.55, 0.08, 0.1))
+	mesh_instance.mesh = mesh
+	mesh_instance.position = Vector3(0.0, 0.6, 0.0)
+	mesh_instance.material_override = _material(Color(0.55, 0.08, 0.1))
+	altar.add_child(mesh_instance)
 	map_root.add_child(altar)
 
 

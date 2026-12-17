@@ -1,8 +1,8 @@
 class_name UnitController
 extends CharacterBody3D
 
-enum MoveState { IDLE, MOVING, REPAIRING, ATTACKING_BUILDING }
-enum CommandKind { NONE, MOVE, REPAIR, ATTACK_BUILDING }
+enum MoveState { IDLE, MOVING, REPAIRING, ATTACKING_BUILDING, HARVESTING }
+enum CommandKind { NONE, MOVE, REPAIR, ATTACK_BUILDING, HARVEST }
 
 const ARRIVE_DISTANCE: float = 0.18
 const SEPARATION_RADIUS_PAD: float = 0.05
@@ -19,7 +19,11 @@ var move_state: MoveState = MoveState.IDLE
 var grid_manager: GridManager = null
 var pathfinding: PathfindingManager = null
 var building_manager: BuildingManager = null
+var economy_manager: EconomyManager = null
 var attack_range: float = 2.0
+var attack_damage: float = 10.0
+var armor: float = 0.0
+var siege_mult: float = 1.0
 var team: int = 0
 var hp: float = 150.0
 var max_hp: float = 150.0
@@ -38,6 +42,7 @@ var _synchronizer: MultiplayerSynchronizer = null
 var _command_kind: CommandKind = CommandKind.NONE
 var _command_target: Vector3 = Vector3.ZERO
 var _target_building_id: int = -1
+var _harvest_cell: Vector2i = Vector2i(-1, -1)
 var _pending_building_action: MoveState = MoveState.IDLE
 
 
@@ -56,6 +61,8 @@ func _ready() -> void:
 		max_hp = _stats.max_hp
 		hp = max_hp
 		attack_range = _stats.attack_range
+		attack_damage = _stats.attack_damage
+		armor = _stats.armor
 	collision_layer = 2 if role_id == "human" or role_id == "slayer" else 4
 	collision_mask = 1 | 8 | 16 | 32
 	_build_body()
@@ -69,11 +76,21 @@ func _ready() -> void:
 func bind_world(grid: GridManager, pathfinder: PathfindingManager) -> void:
 	grid_manager = grid
 	pathfinding = pathfinder
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_node()
 	if world != null:
 		building_manager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
+		economy_manager = world.get_node_or_null("Systems/EconomyManager") as EconomyManager
 	if grid_manager != null and not grid_manager.grid_changed.is_connected(_on_grid_changed):
 		grid_manager.grid_changed.connect(_on_grid_changed)
+
+
+func _world_node() -> Node:
+	var parent_node: Node = get_parent()
+	if parent_node != null and parent_node.get_parent() != null:
+		var world: Node = parent_node.get_parent()
+		if world.get_node_or_null("Systems/BuildingManager") != null:
+			return world
+	return get_tree().current_scene
 
 
 func is_locally_owned() -> bool:
@@ -88,8 +105,28 @@ func command_move(target_pos: Vector3) -> void:
 	_command_kind = CommandKind.MOVE
 	_command_target = target_pos
 	_target_building_id = -1
+	_harvest_cell = Vector2i(-1, -1)
 	_pending_building_action = MoveState.IDLE
+	if economy_manager != null:
+		economy_manager.clear_harvest(self)
 	_follow_path_to(target_pos)
+
+
+func command_harvest(tree_cell: Vector2i) -> void:
+	if not is_alive or role_id != "human" or grid_manager == null or pathfinding == null:
+		return
+	if grid_manager.get_cell(tree_cell) != GridManager.CellType.TREE:
+		return
+	_command_kind = CommandKind.HARVEST
+	_target_building_id = -1
+	_harvest_cell = tree_cell
+	_command_target = grid_manager.cell_to_world(tree_cell)
+	_pending_building_action = MoveState.HARVESTING
+	if _distance_to_tree(tree_cell) <= EconomyManager.HARVEST_RANGE:
+		move_state = MoveState.HARVESTING
+		_waypoints = PackedVector3Array()
+		return
+	_follow_path_to(_command_target)
 
 
 func command_repair(building_id: int) -> void:
@@ -100,8 +137,11 @@ func command_repair(building_id: int) -> void:
 		return
 	_command_kind = CommandKind.REPAIR
 	_target_building_id = building_id
+	_harvest_cell = Vector2i(-1, -1)
 	_command_target = building.footprint_center()
 	_pending_building_action = MoveState.REPAIRING
+	if economy_manager != null:
+		economy_manager.clear_harvest(self)
 	if building.distance_to_unit(global_position) <= BuildingManager.REPAIR_RANGE:
 		move_state = MoveState.REPAIRING
 		_waypoints = PackedVector3Array()
@@ -117,8 +157,11 @@ func command_attack_building(building_id: int) -> void:
 		return
 	_command_kind = CommandKind.ATTACK_BUILDING
 	_target_building_id = building_id
+	_harvest_cell = Vector2i(-1, -1)
 	_command_target = building.footprint_center()
 	_pending_building_action = MoveState.ATTACKING_BUILDING
+	if economy_manager != null:
+		economy_manager.clear_harvest(self)
 	if building.distance_to_unit(global_position) <= attack_range:
 		move_state = MoveState.ATTACKING_BUILDING
 		_waypoints = PackedVector3Array()
@@ -129,7 +172,10 @@ func command_attack_building(building_id: int) -> void:
 func command_stop() -> void:
 	_command_kind = CommandKind.NONE
 	_target_building_id = -1
+	_harvest_cell = Vector2i(-1, -1)
 	_pending_building_action = MoveState.IDLE
+	if economy_manager != null:
+		economy_manager.clear_harvest(self)
 	_waypoints = PackedVector3Array()
 	_waypoint_index = 0
 	move_state = MoveState.IDLE
@@ -190,6 +236,26 @@ func rpc_cmd_attack_building(building_id: int) -> void:
 	command_attack_building(building_id)
 
 
+@rpc("any_peer", "call_local", "reliable")
+func rpc_cmd_harvest_tree(tree_cell: Vector2i) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != owner_peer_id:
+		return
+	if not is_alive:
+		return
+	if role_id != "human":
+		return
+	if grid_manager == null or grid_manager.get_cell(tree_cell) != GridManager.CellType.TREE:
+		return
+	if not _match_allows_commands():
+		return
+	command_harvest(tree_cell)
+
+
 func _physics_process(delta: float) -> void:
 	if not multiplayer.is_server():
 		return
@@ -209,10 +275,21 @@ func _physics_process(delta: float) -> void:
 		_clamp_to_walkable()
 		_publish_net_state()
 		return
+	if move_state == MoveState.HARVESTING:
+		_tick_harvest(delta)
+		_apply_separation(delta)
+		_clamp_to_walkable()
+		_publish_net_state()
+		return
 	if move_state != MoveState.MOVING or _waypoints.is_empty():
 		if _pending_building_action != MoveState.IDLE:
 			_try_begin_pending_building_action()
-			if move_state != MoveState.REPAIRING and move_state != MoveState.ATTACKING_BUILDING and move_state != MoveState.MOVING:
+			if (
+				move_state != MoveState.REPAIRING
+				and move_state != MoveState.ATTACKING_BUILDING
+				and move_state != MoveState.HARVESTING
+				and move_state != MoveState.MOVING
+			):
 				_follow_path_to(_command_target)
 		velocity = Vector3.ZERO
 		_apply_separation(delta)
@@ -280,6 +357,10 @@ func _configure_synchronizer() -> void:
 	_add_sync_property(config, "net_yaw")
 	_add_sync_property(config, "hp")
 	_add_sync_property(config, "max_hp")
+	_add_sync_property(config, "attack_damage")
+	_add_sync_property(config, "armor")
+	_add_sync_property(config, "move_speed")
+	_add_sync_property(config, "siege_mult")
 	_add_sync_property(config, "level")
 	_add_sync_property(config, "anim_state")
 	_add_sync_property(config, "buff_flags")
@@ -386,6 +467,11 @@ func _try_begin_pending_building_action() -> void:
 			move_state = MoveState.ATTACKING_BUILDING
 			_pending_building_action = MoveState.IDLE
 			return
+	if _pending_building_action == MoveState.HARVESTING:
+		if _harvest_cell.x >= 0 and _distance_to_tree(_harvest_cell) <= EconomyManager.HARVEST_RANGE:
+			move_state = MoveState.HARVESTING
+			_pending_building_action = MoveState.IDLE
+			return
 	if move_state != MoveState.MOVING:
 		move_state = MoveState.IDLE
 
@@ -405,6 +491,32 @@ func _tick_repair(delta: float) -> void:
 		var still_repairing: bool = building_manager.server_repair(self, building.building_id, delta)
 		if not still_repairing:
 			command_stop()
+
+
+func _tick_harvest(delta: float) -> void:
+	velocity = Vector3.ZERO
+	if grid_manager == null or _harvest_cell.x < 0:
+		command_stop()
+		return
+	if grid_manager.get_cell(_harvest_cell) != GridManager.CellType.TREE:
+		command_stop()
+		return
+	if _distance_to_tree(_harvest_cell) > EconomyManager.HARVEST_RANGE:
+		_pending_building_action = MoveState.HARVESTING
+		_follow_path_to(grid_manager.cell_to_world(_harvest_cell))
+		return
+	_face_direction(grid_manager.cell_to_world(_harvest_cell) - global_position)
+	if economy_manager != null:
+		var still_harvesting: bool = economy_manager.server_harvest(self, _harvest_cell, delta)
+		if not still_harvesting:
+			command_stop()
+
+
+func _distance_to_tree(tree_cell: Vector2i) -> float:
+	if grid_manager == null:
+		return INF
+	var tree_pos: Vector3 = grid_manager.cell_to_world(tree_cell)
+	return Vector2(global_position.x - tree_pos.x, global_position.z - tree_pos.z).length()
 
 
 func _tick_attack_building() -> void:
@@ -441,6 +553,8 @@ func _on_grid_changed(cell: Vector2i) -> void:
 		command_repair(_target_building_id)
 	elif _command_kind == CommandKind.ATTACK_BUILDING:
 		command_attack_building(_target_building_id)
+	elif _command_kind == CommandKind.HARVEST:
+		command_harvest(_harvest_cell)
 	elif _command_kind == CommandKind.MOVE:
 		command_move(_command_target)
 

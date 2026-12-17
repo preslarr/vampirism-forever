@@ -3,18 +3,29 @@ extends Node3D
 const HUMAN_SPAWN_CELL: Vector2i = Vector2i(48, 34)
 const CLICK_RAY_LENGTH: float = 400.0
 const UNIT_SCENE_PATH: String = "res://scenes/units/Unit.tscn"
+const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7]
 
 @onready var map_root: Node3D = $MapRoot
 @onready var grid_manager: GridManager = $Systems/GridManager
 @onready var pathfinding: PathfindingManager = $Systems/PathfindingManager
+@onready var building_manager: BuildingManager = $Systems/BuildingManager
 @onready var units_root: Node3D = $Units
+@onready var buildings_root: Node3D = $Buildings
 @onready var unit_spawner: MultiplayerSpawner = $UnitSpawner
 @onready var vfx_root: Node3D = $VFX
 @onready var camera_rig: Node3D = $IsometricCamera
 @onready var hud_root: Control = $UI/HUD
+@onready var build_menu: Control = $UI/BuildMenu
 
 var selected_unit: UnitController = null
+var selected_building: BuildingEntity = null
 var blueprint: MapBlueprint = MapBlueprint.new()
+
+var _ghost_data_id: String = ""
+var _ghost_cell: Vector2i = Vector2i.ZERO
+var _ghost_valid: bool = false
+var _ghost_root: Node3D = null
+var _ghost_mesh: MeshInstance3D = null
 
 
 func _ready() -> void:
@@ -27,32 +38,97 @@ func _ready() -> void:
 	grid_manager.load_cells(cells, trees)
 	blueprint.spawn_greybox(map_root, cells)
 	pathfinding.setup(grid_manager)
+	building_manager.setup(grid_manager, buildings_root)
+	building_manager.action_rejected.connect(_on_building_action_rejected)
 	_sync_sanctum_gates_to_match_state()
 	units_root.child_entered_tree.connect(_on_unit_entered)
 	GameManager.match_state_updated.connect(_on_match_state_updated)
+	if build_menu.has_signal("building_chosen"):
+		build_menu.connect("building_chosen", _on_building_chosen)
+	if hud_root.has_signal("upgrade_requested"):
+		hud_root.connect("upgrade_requested", _on_upgrade_requested)
+	if hud_root.has_signal("sell_requested"):
+		hud_root.connect("sell_requested", _on_sell_requested)
 	if _awaiting_handshake():
 		GameManager.rpc_client_world_ready.rpc_id(1)
 	else:
 		_spawn_test_human()
+		building_manager.begin_sandbox()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
 
 
-func _unhandled_input(event: InputEvent) -> void:
+func _process(_delta: float) -> void:
+	if _ghost_data_id.is_empty():
+		return
+	_update_ghost_from_mouse()
+
+
+func _input(event: InputEvent) -> void:
 	var key_event: InputEventKey = event as InputEventKey
-	if key_event != null and key_event.pressed and not key_event.echo and key_event.physical_keycode == KEY_F8:
-		GameManager.request_skip_headstart()
+	if key_event == null or not key_event.pressed or key_event.echo:
 		return
 	if _inputs_locked():
 		return
+	if key_event.is_action_pressed("cancel") or key_event.physical_keycode == KEY_ESCAPE:
+		if not _ghost_data_id.is_empty() or _build_menu_open():
+			_handle_building_hotkey(key_event)
+			get_viewport().set_input_as_handled()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var key_event: InputEventKey = event as InputEventKey
+	if key_event != null and key_event.pressed and not key_event.echo:
+		if key_event.physical_keycode == KEY_F8:
+			GameManager.request_skip_headstart()
+			return
+		if key_event.physical_keycode == KEY_F7:
+			building_manager.request_debug_resources()
+			return
+	if _inputs_locked():
+		return
+	if key_event != null and key_event.pressed and not key_event.echo:
+		if _handle_building_hotkey(key_event):
+			get_viewport().set_input_as_handled()
+			return
 	var mouse_button: InputEventMouseButton = event as InputEventMouseButton
 	if mouse_button == null or not mouse_button.pressed:
 		return
 	if mouse_button.button_index == MOUSE_BUTTON_LEFT:
-		_try_select(mouse_button.position)
+		_handle_left_click(mouse_button.position)
 	elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
-		_issue_move(mouse_button.position)
+		_handle_right_click(mouse_button.position)
+
+
+func _handle_building_hotkey(key_event: InputEventKey) -> bool:
+	if key_event.is_action_pressed("toggle_build") or key_event.physical_keycode == KEY_B:
+		_toggle_build_menu()
+		return true
+	if key_event.is_action_pressed("cancel") or key_event.physical_keycode == KEY_ESCAPE:
+		if not _ghost_data_id.is_empty():
+			_cancel_ghost()
+			return true
+		if _build_menu_open():
+			_set_build_menu_open(false)
+			return true
+		return false
+	if key_event.is_action_pressed("stop_unit") or key_event.physical_keycode == KEY_S:
+		_command_selected_stop()
+		return true
+	if key_event.is_action_pressed("upgrade_building") or key_event.physical_keycode == KEY_U:
+		_on_upgrade_requested()
+		return true
+	if key_event.is_action_pressed("sell_building") or key_event.physical_keycode == KEY_DELETE:
+		_on_sell_requested()
+		return true
+	if _build_menu_open() and _local_player_is_human():
+		var hotkey_index: int = STARTER_HOTKEYS.find(key_event.physical_keycode)
+		if hotkey_index >= 0:
+			if build_menu.has_method("choose_hotkey"):
+				build_menu.call("choose_hotkey", hotkey_index)
+			return true
+	return false
 
 
 func _configure_environment() -> void:
@@ -74,6 +150,8 @@ func _configure_environment() -> void:
 func _configure_ui() -> void:
 	hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	build_menu.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	build_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
 
 
 func _configure_spawner() -> void:
@@ -120,21 +198,66 @@ func _spawn_test_human() -> void:
 	selected_unit = unit
 
 
+func _handle_left_click(screen_pos: Vector2) -> void:
+	if not _ghost_data_id.is_empty():
+		_update_ghost_from_mouse()
+		if _ghost_valid:
+			building_manager.request_place(_ghost_data_id, _ghost_cell)
+		else:
+			_show_toast("Cannot place there")
+		return
+	_try_select(screen_pos)
+
+
+func _handle_right_click(screen_pos: Vector2) -> void:
+	if not _ghost_data_id.is_empty():
+		_cancel_ghost()
+		return
+	var building_hit: Dictionary = _raycast(screen_pos, 8)
+	if not building_hit.is_empty():
+		var building: BuildingEntity = _building_from_collider(building_hit.get("collider"))
+		if building != null and _issue_building_command(building):
+			return
+	var world_pos: Vector3 = _world_point_from_screen(screen_pos)
+	_spawn_click_ring(world_pos, Color(0.15, 1.0, 0.2))
+	_command_selected_move(world_pos)
+
+
+func _issue_building_command(building: BuildingEntity) -> bool:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		return false
+	if selected_unit.role_id == "human" and building.team == GameManager.Team.HUMAN and building.is_damaged():
+		_spawn_click_ring(building.footprint_center(), Color(0.95, 0.82, 0.25))
+		if NetworkManager.has_active_peer():
+			selected_unit.rpc_cmd_repair_building.rpc_id(1, building.building_id)
+		else:
+			selected_unit.command_repair(building.building_id)
+		return true
+	if building.team != selected_unit.team:
+		_spawn_click_ring(building.footprint_center(), Color(1.0, 0.2, 0.15))
+		if NetworkManager.has_active_peer():
+			selected_unit.rpc_cmd_attack_building.rpc_id(1, building.building_id)
+		else:
+			selected_unit.command_attack_building(building.building_id)
+		return true
+	return false
+
+
 func _try_select(screen_pos: Vector2) -> void:
-	var hit: Dictionary = _raycast(screen_pos, 1 | 2 | 4 | 16 | 32)
+	var hit: Dictionary = _raycast(screen_pos, 2 | 4 | 8)
 	if hit.is_empty():
 		return
 	var collider: Object = hit.get("collider")
 	var unit: UnitController = collider as UnitController
 	if unit != null and unit.is_locally_owned():
 		selected_unit = unit
+		selected_building = null
 		_refresh_hud_selection()
-
-
-func _issue_move(screen_pos: Vector2) -> void:
-	var world_pos: Vector3 = _world_point_from_screen(screen_pos)
-	_spawn_click_ring(world_pos)
-	_command_selected_move(world_pos)
+		return
+	var building: BuildingEntity = _building_from_collider(collider)
+	if building != null and building.team == GameManager.local_team:
+		selected_building = building
+		_refresh_hud_selection()
 
 
 func _command_selected_move(world_pos: Vector3) -> void:
@@ -146,8 +269,128 @@ func _command_selected_move(world_pos: Vector3) -> void:
 		selected_unit.command_move(world_pos)
 
 
+func _command_selected_stop() -> void:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		return
+	if NetworkManager.has_active_peer():
+		selected_unit.rpc_cmd_move.rpc_id(1, selected_unit.global_position, false)
+	else:
+		selected_unit.command_stop()
+
+
+func _toggle_build_menu() -> void:
+	if not _local_player_is_human():
+		return
+	_set_build_menu_open(not _build_menu_open())
+
+
+func _set_build_menu_open(open: bool) -> void:
+	if build_menu.has_method("set_menu_open"):
+		build_menu.call("set_menu_open", open)
+	if not open:
+		_cancel_ghost()
+
+
+func _build_menu_open() -> bool:
+	if build_menu.has_method("is_menu_open"):
+		return bool(build_menu.call("is_menu_open"))
+	return false
+
+
+func _on_building_chosen(data_id: String) -> void:
+	if not _local_player_is_human():
+		return
+	_start_ghost(data_id)
+
+
+func _start_ghost(data_id: String) -> void:
+	_ghost_data_id = data_id
+	_ensure_ghost()
+	_update_ghost_from_mouse()
+
+
+func _cancel_ghost() -> void:
+	_ghost_data_id = ""
+	_ghost_valid = false
+	if _ghost_root != null:
+		_ghost_root.visible = false
+
+
+func _ensure_ghost() -> void:
+	if _ghost_root != null:
+		return
+	_ghost_root = Node3D.new()
+	_ghost_root.name = "BuildGhost"
+	_ghost_mesh = MeshInstance3D.new()
+	var box: BoxMesh = BoxMesh.new()
+	box.size = Vector3(1.9, 2.0, 1.9)
+	_ghost_mesh.mesh = box
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = Color(0.2, 0.9, 0.3, 0.45)
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ghost_mesh.material_override = material
+	_ghost_root.add_child(_ghost_mesh)
+	vfx_root.add_child(_ghost_root)
+
+
+func _update_ghost_from_mouse() -> void:
+	if _ghost_data_id.is_empty() or _ghost_root == null:
+		return
+	var mouse: Vector2 = get_viewport().get_mouse_position()
+	var world_pos: Vector3 = _world_point_from_screen(mouse)
+	_ghost_cell = grid_manager.world_to_cell(world_pos)
+	var data: BuildingData = GameDatabase.get_building(_ghost_data_id)
+	var footprint: Vector2i = Vector2i(1, 1)
+	var height: float = 2.0
+	if data != null:
+		footprint = data.footprint
+		height = data.mesh_height
+	var center: Vector3 = grid_manager.footprint_to_world_center(_ghost_cell, footprint)
+	_ghost_root.visible = true
+	_ghost_root.global_position = Vector3(center.x, 0.0, center.z)
+	var box: BoxMesh = _ghost_mesh.mesh as BoxMesh
+	box.size = Vector3(float(footprint.x) * 1.9, height, float(footprint.y) * 1.9)
+	_ghost_mesh.position = Vector3(0.0, height * 0.5, 0.0)
+	var peer_id: int = 1
+	if NetworkManager.has_active_peer():
+		peer_id = multiplayer.get_unique_id()
+	var check: Dictionary = building_manager.evaluate_placement(_ghost_data_id, _ghost_cell, peer_id)
+	_ghost_valid = bool(check.get("ok", false))
+	var material: StandardMaterial3D = _ghost_mesh.material_override as StandardMaterial3D
+	if _ghost_valid:
+		material.albedo_color = Color(0.2, 0.9, 0.3, 0.45)
+	else:
+		material.albedo_color = Color(0.95, 0.08, 0.08, 0.72)
+
+
+func _on_upgrade_requested() -> void:
+	if selected_building == null or not is_instance_valid(selected_building):
+		return
+	building_manager.request_upgrade(selected_building.building_id)
+
+
+func _on_sell_requested() -> void:
+	if selected_building == null or not is_instance_valid(selected_building):
+		return
+	var building_id: int = selected_building.building_id
+	building_manager.request_sell(building_id)
+	if building_manager.get_building(building_id) == null:
+		selected_building = null
+		_refresh_hud_selection()
+
+
+func _on_building_action_rejected(reason: String) -> void:
+	_show_toast(reason)
+
+
+func _show_toast(reason: String) -> void:
+	if hud_root.has_method("show_toast"):
+		hud_root.call("show_toast", reason)
+
+
 func _world_point_from_screen(screen_pos: Vector2) -> Vector3:
-	var hit: Dictionary = _raycast(screen_pos, 1 | 16 | 32)
+	var hit: Dictionary = _raycast(screen_pos, 1 | 8 | 16 | 32)
 	if not hit.is_empty():
 		return hit["position"]
 	var camera: Camera3D = camera_rig.get_node("Camera3D") as Camera3D
@@ -174,7 +417,17 @@ func _raycast(screen_pos: Vector2, mask: int) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(query)
 
 
-func _spawn_click_ring(world_pos: Vector3) -> void:
+func _building_from_collider(collider: Variant) -> BuildingEntity:
+	var node: Node = collider as Node
+	while node != null:
+		var building: BuildingEntity = node as BuildingEntity
+		if building != null:
+			return building
+		node = node.get_parent()
+	return null
+
+
+func _spawn_click_ring(world_pos: Vector3, color: Color) -> void:
 	var ring: MeshInstance3D = MeshInstance3D.new()
 	var torus: TorusMesh = TorusMesh.new()
 	torus.inner_radius = 0.55
@@ -182,7 +435,7 @@ func _spawn_click_ring(world_pos: Vector3) -> void:
 	ring.mesh = torus
 	ring.position = Vector3(world_pos.x, 0.12, world_pos.z)
 	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = Color(0.15, 1.0, 0.2)
+	material.albedo_color = color
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	ring.material_override = material
@@ -196,6 +449,8 @@ func _spawn_click_ring(world_pos: Vector3) -> void:
 func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:
 	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
 		grid_manager.open_sanctum_gates()
+	if selected_building != null and not is_instance_valid(selected_building):
+		selected_building = null
 	_refresh_hud_selection()
 
 
@@ -205,8 +460,18 @@ func _sync_sanctum_gates_to_match_state() -> void:
 
 
 func _refresh_hud_selection() -> void:
+	if selected_building != null and not is_instance_valid(selected_building):
+		selected_building = null
 	if hud_root != null and hud_root.has_method("set_selected_unit"):
 		hud_root.call("set_selected_unit", selected_unit)
+	if hud_root != null and hud_root.has_method("set_selected_building"):
+		hud_root.call("set_selected_building", selected_building)
+
+
+func _local_player_is_human() -> bool:
+	if not NetworkManager.has_active_peer():
+		return true
+	return GameManager.local_team == GameManager.Team.HUMAN
 
 
 func _awaiting_handshake() -> bool:
@@ -216,4 +481,7 @@ func _awaiting_handshake() -> bool:
 func _inputs_locked() -> bool:
 	if not NetworkManager.has_active_peer():
 		return false
-	return GameManager.match_state == GameManager.MatchState.LOADING
+	return (
+		GameManager.match_state == GameManager.MatchState.LOADING
+		or GameManager.match_state == GameManager.MatchState.MATCH_OVER
+	)

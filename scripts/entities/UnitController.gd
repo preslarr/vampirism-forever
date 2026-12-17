@@ -1,7 +1,8 @@
 class_name UnitController
 extends CharacterBody3D
 
-enum MoveState { IDLE, MOVING }
+enum MoveState { IDLE, MOVING, REPAIRING, ATTACKING_BUILDING }
+enum CommandKind { NONE, MOVE, REPAIR, ATTACK_BUILDING }
 
 const ARRIVE_DISTANCE: float = 0.18
 const SEPARATION_RADIUS_PAD: float = 0.05
@@ -17,6 +18,8 @@ var move_speed: float = 6.2
 var move_state: MoveState = MoveState.IDLE
 var grid_manager: GridManager = null
 var pathfinding: PathfindingManager = null
+var building_manager: BuildingManager = null
+var attack_range: float = 2.0
 var team: int = 0
 var hp: float = 150.0
 var max_hp: float = 150.0
@@ -32,6 +35,10 @@ var _waypoint_index: int = 0
 var _visual_root: Node3D = null
 var _stats: UnitStatsData = null
 var _synchronizer: MultiplayerSynchronizer = null
+var _command_kind: CommandKind = CommandKind.NONE
+var _command_target: Vector3 = Vector3.ZERO
+var _target_building_id: int = -1
+var _pending_building_action: MoveState = MoveState.IDLE
 
 
 func _enter_tree() -> void:
@@ -48,6 +55,7 @@ func _ready() -> void:
 		team = _stats.team
 		max_hp = _stats.max_hp
 		hp = max_hp
+		attack_range = _stats.attack_range
 	collision_layer = 2 if role_id == "human" or role_id == "slayer" else 4
 	collision_mask = 1 | 8 | 16 | 32
 	_build_body()
@@ -61,6 +69,11 @@ func _ready() -> void:
 func bind_world(grid: GridManager, pathfinder: PathfindingManager) -> void:
 	grid_manager = grid
 	pathfinding = pathfinder
+	var world: Node = get_tree().current_scene
+	if world != null:
+		building_manager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
+	if grid_manager != null and not grid_manager.grid_changed.is_connected(_on_grid_changed):
+		grid_manager.grid_changed.connect(_on_grid_changed)
 
 
 func is_locally_owned() -> bool:
@@ -72,13 +85,59 @@ func is_locally_owned() -> bool:
 func command_move(target_pos: Vector3) -> void:
 	if not is_alive or pathfinding == null:
 		return
-	var allow_siege: bool = role_id == "elder_vampire" or role_id == "familiar"
-	var result: Dictionary = pathfinding.find_unit_path(global_position, target_pos, allow_siege)
-	_waypoints = result["waypoints"]
+	_command_kind = CommandKind.MOVE
+	_command_target = target_pos
+	_target_building_id = -1
+	_pending_building_action = MoveState.IDLE
+	_follow_path_to(target_pos)
+
+
+func command_repair(building_id: int) -> void:
+	if not is_alive or role_id != "human" or building_manager == null:
+		return
+	var building: BuildingEntity = building_manager.get_building(building_id)
+	if building == null or building.team != team or not building.is_damaged():
+		return
+	_command_kind = CommandKind.REPAIR
+	_target_building_id = building_id
+	_command_target = building.footprint_center()
+	_pending_building_action = MoveState.REPAIRING
+	if building.distance_to_unit(global_position) <= BuildingManager.REPAIR_RANGE:
+		move_state = MoveState.REPAIRING
+		_waypoints = PackedVector3Array()
+		return
+	_follow_path_to(_command_target)
+
+
+func command_attack_building(building_id: int) -> void:
+	if not is_alive or building_manager == null:
+		return
+	var building: BuildingEntity = building_manager.get_building(building_id)
+	if building == null or building.team == team:
+		return
+	_command_kind = CommandKind.ATTACK_BUILDING
+	_target_building_id = building_id
+	_command_target = building.footprint_center()
+	_pending_building_action = MoveState.ATTACKING_BUILDING
+	if building.distance_to_unit(global_position) <= attack_range:
+		move_state = MoveState.ATTACKING_BUILDING
+		_waypoints = PackedVector3Array()
+		return
+	_follow_path_to(_command_target)
+
+
+func command_stop() -> void:
+	_command_kind = CommandKind.NONE
+	_target_building_id = -1
+	_pending_building_action = MoveState.IDLE
+	_waypoints = PackedVector3Array()
 	_waypoint_index = 0
-	if _waypoints.size() > 1:
-		_waypoint_index = 1
-	move_state = MoveState.MOVING if _waypoints.size() > 0 else MoveState.IDLE
+	move_state = MoveState.IDLE
+	velocity = Vector3.ZERO
+
+
+func notify_grid_cell_changed(cell: Vector2i) -> void:
+	_on_grid_changed(cell)
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -99,6 +158,38 @@ func rpc_cmd_move(target_pos: Vector3, attack_move: bool) -> void:
 	command_move(target_pos)
 
 
+@rpc("any_peer", "call_local", "reliable")
+func rpc_cmd_repair_building(building_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != owner_peer_id:
+		return
+	if not is_alive:
+		return
+	if not _match_allows_commands():
+		return
+	command_repair(building_id)
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_cmd_attack_building(building_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != owner_peer_id:
+		return
+	if not is_alive:
+		return
+	if not _match_allows_commands():
+		return
+	command_attack_building(building_id)
+
+
 func _physics_process(delta: float) -> void:
 	if not multiplayer.is_server():
 		return
@@ -106,7 +197,23 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		_publish_net_state()
 		return
+	if move_state == MoveState.REPAIRING:
+		_tick_repair(delta)
+		_apply_separation(delta)
+		_clamp_to_walkable()
+		_publish_net_state()
+		return
+	if move_state == MoveState.ATTACKING_BUILDING:
+		_tick_attack_building()
+		_apply_separation(delta)
+		_clamp_to_walkable()
+		_publish_net_state()
+		return
 	if move_state != MoveState.MOVING or _waypoints.is_empty():
+		if _pending_building_action != MoveState.IDLE:
+			_try_begin_pending_building_action()
+			if move_state != MoveState.REPAIRING and move_state != MoveState.ATTACKING_BUILDING and move_state != MoveState.MOVING:
+				_follow_path_to(_command_target)
 		velocity = Vector3.ZERO
 		_apply_separation(delta)
 		_clamp_to_walkable()
@@ -118,8 +225,10 @@ func _physics_process(delta: float) -> void:
 	if to_target.length() <= ARRIVE_DISTANCE:
 		_waypoint_index += 1
 		if _waypoint_index >= _waypoints.size():
-			move_state = MoveState.IDLE
 			velocity = Vector3.ZERO
+			_try_begin_pending_building_action()
+			if move_state == MoveState.MOVING:
+				move_state = MoveState.IDLE
 			_clamp_to_walkable()
 			_publish_net_state()
 			return
@@ -236,6 +345,111 @@ func _face_direction(direction: Vector3) -> void:
 		return
 	var look_target: Vector3 = global_position + Vector3(direction.x, 0.0, direction.z)
 	look_at(look_target, Vector3.UP)
+
+
+func _follow_path_to(target_pos: Vector3) -> void:
+	var allow_siege: bool = role_id == "elder_vampire" or role_id == "familiar"
+	var result: Dictionary = pathfinding.find_unit_path(global_position, target_pos, allow_siege)
+	_waypoints = result["waypoints"]
+	_waypoint_index = 0
+	if _waypoints.size() > 1:
+		_waypoint_index = 1
+	var blocking_building_id: int = int(result.get("blocking_building_id", -1))
+	if blocking_building_id != -1 and allow_siege:
+		_command_kind = CommandKind.ATTACK_BUILDING
+		_target_building_id = blocking_building_id
+		_pending_building_action = MoveState.ATTACKING_BUILDING
+		var blocking: BuildingEntity = null
+		if building_manager != null:
+			blocking = building_manager.get_building(blocking_building_id)
+		if blocking != null:
+			_command_target = blocking.footprint_center()
+			if blocking.distance_to_unit(global_position) <= attack_range:
+				move_state = MoveState.ATTACKING_BUILDING
+				_waypoints = PackedVector3Array()
+				return
+	move_state = MoveState.MOVING if _waypoints.size() > 0 else MoveState.IDLE
+	if move_state == MoveState.IDLE:
+		_try_begin_pending_building_action()
+
+
+func _try_begin_pending_building_action() -> void:
+	if _pending_building_action == MoveState.REPAIRING:
+		var repair_building: BuildingEntity = _current_building()
+		if repair_building != null and repair_building.is_damaged() and repair_building.distance_to_unit(global_position) <= BuildingManager.REPAIR_RANGE:
+			move_state = MoveState.REPAIRING
+			_pending_building_action = MoveState.IDLE
+			return
+	if _pending_building_action == MoveState.ATTACKING_BUILDING:
+		var attack_building: BuildingEntity = _current_building()
+		if attack_building != null and attack_building.distance_to_unit(global_position) <= attack_range + 0.35:
+			move_state = MoveState.ATTACKING_BUILDING
+			_pending_building_action = MoveState.IDLE
+			return
+	if move_state != MoveState.MOVING:
+		move_state = MoveState.IDLE
+
+
+func _tick_repair(delta: float) -> void:
+	velocity = Vector3.ZERO
+	var building: BuildingEntity = _current_building()
+	if building == null or not building.is_damaged():
+		command_stop()
+		return
+	if building.distance_to_unit(global_position) > BuildingManager.REPAIR_RANGE:
+		_pending_building_action = MoveState.REPAIRING
+		_follow_path_to(building.footprint_center())
+		return
+	_face_direction(building.global_position - global_position)
+	if building_manager != null:
+		var still_repairing: bool = building_manager.server_repair(self, building.building_id, delta)
+		if not still_repairing:
+			command_stop()
+
+
+func _tick_attack_building() -> void:
+	velocity = Vector3.ZERO
+	var building: BuildingEntity = _current_building()
+	if building == null:
+		command_stop()
+		return
+	if building.distance_to_unit(global_position) > attack_range + 0.45:
+		_pending_building_action = MoveState.ATTACKING_BUILDING
+		_follow_path_to(building.footprint_center())
+		return
+	_face_direction(building.global_position - global_position)
+
+
+func _current_building() -> BuildingEntity:
+	if building_manager == null or _target_building_id < 0:
+		return null
+	return building_manager.get_building(_target_building_id)
+
+
+func _on_grid_changed(cell: Vector2i) -> void:
+	if not multiplayer.is_server() and multiplayer.multiplayer_peer != null:
+		return
+	if pathfinding == null:
+		return
+	if move_state != MoveState.MOVING and _pending_building_action == MoveState.IDLE:
+		return
+	if not pathfinding.path_crosses_near_cell(_waypoints, _waypoint_index, cell):
+		var near_unit: Vector2i = grid_manager.world_to_cell(global_position) if grid_manager != null else cell
+		if absi(near_unit.x - cell.x) > 2 or absi(near_unit.y - cell.y) > 2:
+			return
+	if _command_kind == CommandKind.REPAIR:
+		command_repair(_target_building_id)
+	elif _command_kind == CommandKind.ATTACK_BUILDING:
+		command_attack_building(_target_building_id)
+	elif _command_kind == CommandKind.MOVE:
+		command_move(_command_target)
+
+
+func _match_allows_commands() -> bool:
+	if multiplayer.multiplayer_peer == null:
+		return true
+	var state: int = GameManager.match_state
+	return state == GameManager.MatchState.HEADSTART or state == GameManager.MatchState.HUNT
 
 
 func _separation_vector() -> Vector3:

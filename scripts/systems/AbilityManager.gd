@@ -3,8 +3,6 @@ extends Node
 
 signal ability_state_changed()
 signal action_rejected(reason: String)
-signal level_up_requested(slot: int)
-
 enum BuffFlag {
 	ROOTED = 1,
 	SLOWED = 2,
@@ -469,7 +467,7 @@ func _cast_blink_step(unit: UnitController, ability: AbilityData, target_pos: Ve
 	return true
 
 
-func _cast_emergency_repair(unit: UnitController, ability: AbilityData, building_id: int) -> bool:
+func _cast_emergency_repair(_unit: UnitController, ability: AbilityData, building_id: int) -> bool:
 	if building_manager == null:
 		return false
 	var building: BuildingEntity = building_manager.get_building(building_id)
@@ -490,7 +488,7 @@ func _cast_silver_flare(unit: UnitController, ability: AbilityData, target_pos: 
 	return true
 
 
-func _cast_sanctuary_ward(unit: UnitController, ability: AbilityData, building_id: int) -> bool:
+func _cast_sanctuary_ward(_unit: UnitController, ability: AbilityData, building_id: int) -> bool:
 	if building_manager == null:
 		return false
 	var building: BuildingEntity = building_manager.get_building(building_id)

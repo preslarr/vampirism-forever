@@ -2,8 +2,6 @@ class_name BuildingManager
 extends Node
 
 signal action_rejected(reason: String)
-signal building_selected_invalid()
-
 const BUILDING_SCENE_PATH: String = "res://scenes/buildings/Building.tscn"
 const STARTER_BUILDING_IDS: Array[String] = [
 	"wall_t1",

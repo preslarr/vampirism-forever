@@ -1,8 +1,6 @@
 class_name CombatManager
 extends Node
 
-signal combat_event(message: String)
-
 const ARMOR_SCALE: float = 6.0
 const DAMAGE_GOLD_CHUNK: float = 30.0
 const SANCTUM_CENTER_WORLD: Vector3 = Vector3(96.0, 0.0, 96.0)

@@ -546,7 +546,7 @@ func _phase_text() -> String:
 func _format_clock(seconds: float, round_up: bool) -> String:
 	var total: int = int(ceil(seconds)) if round_up else int(floor(seconds))
 	total = maxi(total, 0)
-	var minutes: int = int(total / 60)
+	var minutes: int = floori(total / 60.0)
 	var remainder: int = total % 60
 	return "%d:%02d" % [minutes, remainder]
 

@@ -129,7 +129,7 @@ func _make_row(
 
 func _format_survival(seconds: float) -> String:
 	var total: int = maxi(int(floor(seconds)), 0)
-	var minutes: int = int(total / 60)
+	var minutes: int = floori(total / 60.0)
 	var remainder: int = total % 60
 	return "%d:%02d" % [minutes, remainder]
 

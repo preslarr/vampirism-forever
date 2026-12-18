@@ -273,6 +273,8 @@ func _on_unit_entered(node: Node) -> void:
 	if unit == null:
 		return
 	unit.bind_world(grid_manager, pathfinding)
+	if not unit.tree_exiting.is_connected(_on_unit_exiting):
+		unit.tree_exiting.connect(_on_unit_exiting.bind(unit))
 	if multiplayer.is_server() or not NetworkManager.has_active_peer():
 		ability_manager.sync_unit_abilities(unit)
 	if unit.is_locally_owned():
@@ -281,6 +283,16 @@ func _on_unit_entered(node: Node) -> void:
 			if camera_rig.has_method("set_follow_target"):
 				camera_rig.call("set_follow_target", unit)
 			_refresh_hud_selection()
+
+
+func _on_unit_exiting(unit: UnitController) -> void:
+	if unit != selected_unit:
+		return
+	selected_unit = null
+	_cancel_ability_targeting()
+	if camera_rig.has_method("set_follow_target"):
+		camera_rig.call("set_follow_target", null)
+	_refresh_hud_selection()
 
 
 func _spawn_test_human() -> void:
@@ -697,6 +709,8 @@ func _sync_sanctum_gates_to_match_state() -> void:
 
 
 func _refresh_hud_selection() -> void:
+	if selected_unit != null and not is_instance_valid(selected_unit):
+		selected_unit = null
 	if selected_building != null and not is_instance_valid(selected_building):
 		selected_building = null
 	if hud_root != null and hud_root.has_method("set_selected_unit"):

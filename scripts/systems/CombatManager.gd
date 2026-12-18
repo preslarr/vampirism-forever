@@ -1,8 +1,6 @@
 class_name CombatManager
 extends Node
 
-signal combat_event(message: String)
-
 const ARMOR_SCALE: float = 6.0
 const DAMAGE_GOLD_CHUNK: float = 30.0
 const SANCTUM_CENTER_WORLD: Vector3 = Vector3(96.0, 0.0, 96.0)
@@ -15,6 +13,7 @@ const FAMILIAR_SANCTUM_REGEN: float = 50.0
 var grid_manager: GridManager = null
 var building_manager: BuildingManager = null
 var economy_manager: EconomyManager = null
+var ability_manager: AbilityManager = null
 
 var _projectiles: Array[Dictionary] = []
 var _familiar_bounty_ready_at: Dictionary = {}
@@ -25,6 +24,13 @@ func setup(grid: GridManager, buildings: BuildingManager, economy: EconomyManage
 	grid_manager = grid
 	building_manager = buildings
 	economy_manager = economy
+	var world: Node = get_tree().current_scene
+	if world != null:
+		ability_manager = world.get_node_or_null("Systems/AbilityManager") as AbilityManager
+
+
+func bind_ability_manager(abilities: AbilityManager) -> void:
+	ability_manager = abilities
 
 
 func begin_match() -> void:
@@ -105,10 +111,16 @@ func apply_building_attack(attacker: UnitController, building_id: int) -> void:
 	var raw: float = attacker.attack_damage
 	if attacker.team == GameManager.Team.VAMPIRE:
 		raw *= attacker.siege_mult
+	var siphon_bonus: float = 0.0
+	if ability_manager != null and not attacker.is_ranged:
+		siphon_bonus = ability_manager.consume_siphon_building_bonus(attacker)
+		raw += siphon_bonus
 	if attacker.is_ranged:
 		_queue_building_projectile(attacker, building, raw)
 		return
 	_resolve_building_hit(attacker.owner_peer_id, attacker.unit_id, building_id, raw, true)
+	if siphon_bonus > 0.0 and attacker.is_alive:
+		attacker.hp = minf(attacker.max_hp, attacker.hp + siphon_bonus * 0.5)
 
 
 func apply_tower_attack(building: BuildingEntity, target: UnitController) -> void:
@@ -156,7 +168,14 @@ func apply_unit_damage(
 		return 0.0
 	if target.invuln_left > 0.0:
 		return 0.0
-	var final_damage: float = mitigate(raw_damage, target.armor)
+	var adjusted_raw: float = raw_damage
+	if ability_manager != null:
+		adjusted_raw *= ability_manager.mist_damage_mult(target)
+	var final_damage: float = mitigate(adjusted_raw, target.armor)
+	if ability_manager != null:
+		final_damage = ability_manager.absorb_shield_damage(target, final_damage)
+	if final_damage <= 0.0:
+		return 0.0
 	target.hp = maxf(target.hp - final_damage, 0.0)
 	target.last_attacker_peer_id = attacker_peer_id
 	target.last_attacker_unit_id = attacker_unit_id
@@ -268,6 +287,8 @@ func _resolve_building_hit(
 	is_melee: bool
 ) -> void:
 	if building_manager == null:
+		return
+	if ability_manager != null and ability_manager.is_building_invulnerable(building_id):
 		return
 	var building: BuildingEntity = building_manager.get_building(building_id)
 	if building == null:

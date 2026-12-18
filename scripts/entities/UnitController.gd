@@ -23,6 +23,7 @@ var pathfinding: PathfindingManager = null
 var building_manager: BuildingManager = null
 var economy_manager: EconomyManager = null
 var combat_manager: CombatManager = null
+var ability_manager: AbilityManager = null
 var attack_range: float = 2.0
 var attack_damage: float = 10.0
 var attack_cooldown: float = 1.2
@@ -94,8 +95,13 @@ func bind_world(grid: GridManager, pathfinder: PathfindingManager) -> void:
 		building_manager = world.get_node_or_null("Systems/BuildingManager") as BuildingManager
 		economy_manager = world.get_node_or_null("Systems/EconomyManager") as EconomyManager
 		combat_manager = world.get_node_or_null("Systems/CombatManager") as CombatManager
+		ability_manager = world.get_node_or_null("Systems/AbilityManager") as AbilityManager
 	if grid_manager != null and not grid_manager.grid_changed.is_connected(_on_grid_changed):
 		grid_manager.grid_changed.connect(_on_grid_changed)
+
+
+func publish_net_state() -> void:
+	_publish_net_state()
 
 
 func apply_saved_progress(snapshot: Dictionary) -> void:
@@ -137,9 +143,27 @@ func apply_slow(percent: float, duration: float) -> void:
 
 
 func effective_move_speed() -> float:
+	var speed: float = move_speed
+	if ability_manager != null:
+		speed *= ability_manager.move_speed_mult(self)
 	if slow_left > 0.0:
-		return move_speed * maxf(1.0 - slow_percent, 0.05)
-	return move_speed
+		speed *= maxf(1.0 - slow_percent, 0.05)
+	return maxf(speed, 0.05)
+
+
+func effective_attack_cooldown() -> float:
+	var mult: float = 1.0
+	if ability_manager != null:
+		mult = ability_manager.attack_speed_mult(self)
+	return maxf(attack_cooldown / maxf(mult, 0.05), 0.05)
+
+
+func is_ethereal() -> bool:
+	return ability_manager != null and ability_manager.is_ethereal(self)
+
+
+func is_rooted() -> bool:
+	return ability_manager != null and ability_manager.is_rooted(self)
 
 
 func _world_node() -> Node:
@@ -159,6 +183,8 @@ func is_locally_owned() -> bool:
 
 func command_move(target_pos: Vector3) -> void:
 	if not is_alive or pathfinding == null:
+		return
+	if is_rooted():
 		return
 	_command_kind = CommandKind.MOVE
 	_command_target = target_pos
@@ -213,6 +239,8 @@ func command_repair(building_id: int) -> void:
 func command_attack_building(building_id: int) -> void:
 	if not is_alive or building_manager == null:
 		return
+	if is_ethereal() or is_rooted():
+		return
 	var building: BuildingEntity = building_manager.get_building(building_id)
 	if building == null or building.team == team:
 		return
@@ -233,6 +261,8 @@ func command_attack_building(building_id: int) -> void:
 
 func command_attack_unit(target_unit_id: int) -> void:
 	if not is_alive or combat_manager == null:
+		return
+	if is_ethereal() or is_rooted():
 		return
 	var target: UnitController = combat_manager.find_unit(target_unit_id)
 	if target == null or not target.is_alive or target.team == team:
@@ -372,6 +402,10 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		_publish_net_state()
 		return
+	if is_rooted():
+		velocity = Vector3.ZERO
+		_publish_net_state()
+		return
 	if move_state == MoveState.REPAIRING:
 		_tick_repair(delta)
 		_apply_separation(delta)
@@ -479,7 +513,8 @@ func _apply_base_stats() -> void:
 		ability_ranks = [1, 0, 0, 0]
 		skill_points = 0
 	else:
-		ability_ranks = [0, 0, 0, 0]
+		# Human / Slayer kits unlock all four abilities immediately.
+		ability_ranks = [1, 1, 1, 1]
 		skill_points = 0
 
 
@@ -683,8 +718,10 @@ func _tick_attack_building(delta: float) -> void:
 	_attack_cd_left = maxf(_attack_cd_left - delta, 0.0)
 	if _attack_cd_left > 0.0 or combat_manager == null:
 		return
+	if is_ethereal():
+		return
 	combat_manager.apply_building_attack(self, building.building_id)
-	_attack_cd_left = attack_cooldown
+	_attack_cd_left = effective_attack_cooldown()
 
 
 func _tick_attack_unit(delta: float) -> void:
@@ -692,6 +729,8 @@ func _tick_attack_unit(delta: float) -> void:
 	var target: UnitController = _current_target_unit()
 	if target == null or not target.is_alive:
 		command_stop()
+		return
+	if is_ethereal():
 		return
 	if not _in_unit_attack_range(target):
 		_chase_repath_left -= delta
@@ -706,7 +745,7 @@ func _tick_attack_unit(delta: float) -> void:
 	if _attack_cd_left > 0.0 or combat_manager == null:
 		return
 	combat_manager.apply_unit_attack(self, target)
-	_attack_cd_left = attack_cooldown
+	_attack_cd_left = effective_attack_cooldown()
 
 
 func _in_unit_attack_range(target: UnitController) -> bool:
@@ -773,6 +812,8 @@ func _match_allows_commands() -> bool:
 
 
 func _separation_vector() -> Vector3:
+	if is_ethereal():
+		return Vector3.ZERO
 	var parent_units: Node = get_parent()
 	if parent_units == null:
 		return Vector3.ZERO
@@ -780,6 +821,8 @@ func _separation_vector() -> Vector3:
 	for child: Node in parent_units.get_children():
 		var other: UnitController = child as UnitController
 		if other == null or other == self or not other.is_alive:
+			continue
+		if other.is_ethereal():
 			continue
 		var offset: Vector3 = Vector3(
 			global_position.x - other.global_position.x,

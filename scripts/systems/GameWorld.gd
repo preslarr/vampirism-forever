@@ -173,7 +173,7 @@ func _handle_ability_hotkey(key_event: InputEventKey) -> bool:
 	if key_event.ctrl_pressed:
 		_request_level_ability(slot)
 		return true
-	if selected_building != null and selected_building.data_id == "watchtower" and slot == 0:
+	if is_instance_valid(selected_building) and selected_building.data_id == "watchtower" and slot == 0:
 		ability_manager.request_sun_flare(selected_building.building_id)
 		return true
 	_request_cast_ability(slot)
@@ -698,8 +698,6 @@ func _on_lobby_updated() -> void:
 func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:
 	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
 		grid_manager.open_sanctum_gates()
-	if selected_building != null and not is_instance_valid(selected_building):
-		selected_building = null
 	_refresh_hud_selection()
 
 
@@ -709,9 +707,9 @@ func _sync_sanctum_gates_to_match_state() -> void:
 
 
 func _refresh_hud_selection() -> void:
-	if selected_unit != null and not is_instance_valid(selected_unit):
+	if not is_instance_valid(selected_unit):
 		selected_unit = null
-	if selected_building != null and not is_instance_valid(selected_building):
+	if not is_instance_valid(selected_building):
 		selected_building = null
 	if hud_root != null and hud_root.has_method("set_selected_unit"):
 		hud_root.call("set_selected_unit", selected_unit)
@@ -841,7 +839,7 @@ func _ability_data_for_selected(slot: int) -> AbilityData:
 
 
 func _on_recruit_slayer_requested() -> void:
-	if selected_building == null or selected_building.data_id != "slayer_guild":
+	if not is_instance_valid(selected_building) or selected_building.data_id != "slayer_guild":
 		return
 	building_manager.request_recruit_slayer(selected_building.building_id)
 
@@ -859,6 +857,6 @@ func _on_ability_level_requested(slot: int) -> void:
 
 
 func _on_sun_flare_requested() -> void:
-	if selected_building == null or selected_building.data_id != "watchtower":
+	if not is_instance_valid(selected_building) or selected_building.data_id != "watchtower":
 		return
 	ability_manager.request_sun_flare(selected_building.building_id)

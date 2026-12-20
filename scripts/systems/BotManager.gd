@@ -341,7 +341,7 @@ func _try_shop(peer_id: int, unit: UnitController) -> void:
 func _spend_skill_points(peer_id: int, unit: UnitController) -> void:
 	if ability_manager == null or unit.skill_points <= 0:
 		return
-	var order: Array[int] = [0, 1, 2, 3]
+	var order: Array[int] = _skill_order_for(unit)
 	for slot: int in order:
 		if unit.skill_points <= 0:
 			return
@@ -354,10 +354,22 @@ func _cast_vampire_combat(peer_id: int, unit: UnitController, prey: UnitControll
 	var aim: Vector3 = unit.global_position + Vector3(0.0, 0.0, -4.0)
 	if prey != null:
 		aim = prey.global_position
-	ability_manager.server_cast_for(peer_id, unit.unit_id, 1, unit.global_position, -1)
-	ability_manager.server_cast_for(peer_id, unit.unit_id, 0, aim, -1)
-	if unit.hp / maxf(unit.max_hp, 1.0) < 0.55:
-		ability_manager.server_cast_for(peer_id, unit.unit_id, 2, unit.global_position, -1)
+	var subclass_id: String = VampireSubclasses.normalize(unit.vampire_subclass)
+	if subclass_id == VampireSubclasses.SHADOW_STALKER:
+		ability_manager.server_cast_for(peer_id, unit.unit_id, 0, aim, -1)
+		ability_manager.server_cast_for(peer_id, unit.unit_id, 1, unit.global_position, -1)
+		if unit.hp / maxf(unit.max_hp, 1.0) < 0.50:
+			ability_manager.server_cast_for(peer_id, unit.unit_id, 2, unit.global_position, -1)
+	elif subclass_id == VampireSubclasses.NECRO_ALCHEMIST:
+		ability_manager.server_cast_for(peer_id, unit.unit_id, 1, unit.global_position, -1)
+		ability_manager.server_cast_for(peer_id, unit.unit_id, 0, aim, -1)
+		if unit.hp / maxf(unit.max_hp, 1.0) < 0.60:
+			ability_manager.server_cast_for(peer_id, unit.unit_id, 2, unit.global_position, -1)
+	else:
+		ability_manager.server_cast_for(peer_id, unit.unit_id, 1, unit.global_position, -1)
+		ability_manager.server_cast_for(peer_id, unit.unit_id, 0, aim, -1)
+		if unit.hp / maxf(unit.max_hp, 1.0) < 0.55:
+			ability_manager.server_cast_for(peer_id, unit.unit_id, 2, unit.global_position, -1)
 	if unit.level >= 4:
 		ability_manager.server_cast_for(peer_id, unit.unit_id, 3, unit.global_position, -1)
 
@@ -561,6 +573,17 @@ func _unit_for_bot(peer_id: int) -> UnitController:
 	if human != null:
 		return human
 	return vampire
+
+
+func _skill_order_for(unit: UnitController) -> Array[int]:
+	if unit != null and unit.role_id == "elder_vampire":
+		var subclass_id: String = VampireSubclasses.normalize(unit.vampire_subclass)
+		if subclass_id == VampireSubclasses.SHADOW_STALKER:
+			return [0, 2, 1, 3]
+		if subclass_id == VampireSubclasses.NECRO_ALCHEMIST:
+			return [1, 0, 2, 3]
+		return [1, 0, 3, 2]
+	return [0, 1, 2, 3]
 
 
 func _memory_for(peer_id: int) -> Dictionary:

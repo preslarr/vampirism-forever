@@ -281,6 +281,7 @@ func _spawn_unit_from_data(data: Variant) -> Node:
 	var spawn_pos: Vector3 = info.get("position", Vector3.ZERO)
 	unit.position = spawn_pos
 	unit.invuln_left = float(info.get("invuln_sec", 0.0))
+	unit.vampire_subclass = VampireSubclasses.normalize(str(info.get("vampire_subclass", VampireSubclasses.DEFAULT_ID)))
 	var snapshot_variant: Variant = info.get("snapshot", {})
 	if snapshot_variant is Dictionary:
 		unit.spawn_snapshot = (snapshot_variant as Dictionary).duplicate(true)
@@ -860,10 +861,7 @@ func _cancel_ability_targeting() -> void:
 func _ability_data_for_selected(slot: int) -> AbilityData:
 	if selected_unit == null:
 		return null
-	var stats: UnitStatsData = GameDatabase.get_unit(selected_unit.role_id)
-	if stats == null or slot < 0 or slot >= stats.ability_ids.size():
-		return null
-	return GameDatabase.get_ability(stats.ability_ids[slot])
+	return VampireSubclasses.ability_for_unit_slot(selected_unit, slot)
 
 
 func _on_recruit_slayer_requested() -> void:

@@ -14,6 +14,7 @@ const CHASE_REPATH_SEC: float = 0.25
 @export var role_id: String = "human"
 @export var owner_peer_id: int = 1
 @export var unit_id: int = 1
+@export var vampire_subclass: String = "blood_lord"
 
 var is_alive: bool = true
 var collision_radius: float = 0.6
@@ -33,6 +34,8 @@ var projectile_speed: float = 30.0
 var armor: float = 0.0
 var siege_mult: float = 1.0
 var lifesteal_percent: float = 0.0
+var vision_radius: float = 14.0
+var ambush_left: float = 0.0
 var team: int = 0
 var hp: float = 150.0
 var max_hp: float = 150.0
@@ -146,6 +149,32 @@ func progress_snapshot() -> Dictionary:
 func apply_slow(percent: float, duration: float) -> void:
 	slow_percent = maxf(slow_percent, percent)
 	slow_left = maxf(slow_left, duration)
+
+
+func grant_ambush_window(duration: float = VampireSubclasses.AMBUSH_WINDOW_SEC) -> void:
+	if role_id != "elder_vampire":
+		return
+	if VampireSubclasses.normalize(vampire_subclass) != VampireSubclasses.SHADOW_STALKER:
+		return
+	ambush_left = maxf(ambush_left, duration)
+
+
+func has_ambush() -> bool:
+	return ambush_left > 0.0
+
+
+func consume_ambush() -> bool:
+	if ambush_left <= 0.0:
+		return false
+	ambush_left = 0.0
+	return true
+
+
+func _play_subclass_spawn_audio() -> void:
+	var spec: Dictionary = VampireSubclasses.spec_for(vampire_subclass)
+	var sfx_id: String = str(spec.get("spawn_sfx", AudioDirector.SFX_ABILITY_CAST))
+	var pitch: float = float(spec.get("spawn_pitch", 1.0))
+	AudioDirector.play_world_pitched(sfx_id, global_position, pitch)
 
 
 func effective_move_speed() -> float:
@@ -571,6 +600,9 @@ func _apply_base_stats() -> void:
 	is_ranged = _stats.is_ranged
 	projectile_speed = _stats.projectile_speed
 	armor = _stats.armor
+	vision_radius = _stats.vision_radius
+	if role_id == "elder_vampire":
+		VampireSubclasses.apply_to_unit(self)
 	if _stats.can_level:
 		ability_ranks = [1, 0, 0, 0]
 		skill_points = 0
@@ -604,6 +636,9 @@ func _configure_synchronizer() -> void:
 	_add_sync_property(config, "is_alive")
 	_add_sync_property(config, "anim_state")
 	_add_sync_property(config, "buff_flags")
+	_add_sync_property(config, "vampire_subclass")
+	_add_sync_property(config, "vision_radius")
+	_add_sync_property(config, "attack_cooldown")
 	_synchronizer.replication_config = config
 
 
@@ -634,7 +669,9 @@ func _build_body() -> void:
 	_visual_root = Node3D.new()
 	_visual_root.name = "VisualRoot"
 	add_child(_visual_root)
-	_anim_player = ArtLibrary.attach_unit_visual(_visual_root, role_id, team, collision_radius)
+	_anim_player = ArtLibrary.attach_unit_visual(_visual_root, role_id, team, collision_radius, vampire_subclass)
+	if role_id == "elder_vampire":
+		_play_subclass_spawn_audio()
 
 	global_position.y = collision_radius + 0.7
 	_apply_spawn_fog_visibility()
@@ -858,6 +895,8 @@ func _tick_status(delta: float) -> void:
 		slow_left = maxf(slow_left - delta, 0.0)
 		if slow_left <= 0.0:
 			slow_percent = 0.0
+	if ambush_left > 0.0:
+		ambush_left = maxf(ambush_left - delta, 0.0)
 	if _attack_cd_left > 0.0 and move_state != MoveState.ATTACKING_BUILDING and move_state != MoveState.ATTACKING_UNIT:
 		_attack_cd_left = maxf(_attack_cd_left - delta, 0.0)
 

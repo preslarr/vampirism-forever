@@ -68,6 +68,10 @@ func play_ui(sfx_id: String) -> void:
 
 
 func play_world(sfx_id: String, world_pos: Vector3) -> void:
+	play_world_pitched(sfx_id, world_pos, 1.0)
+
+
+func play_world_pitched(sfx_id: String, world_pos: Vector3, pitch: float) -> void:
 	if not _locally_audible(world_pos):
 		return
 	var stream: AudioStream = _streams.get(sfx_id) as AudioStream
@@ -76,6 +80,7 @@ func play_world(sfx_id: String, world_pos: Vector3) -> void:
 	var player: AudioStreamPlayer3D = _world_pool[_world_index]
 	_world_index = (_world_index + 1) % _world_pool.size()
 	player.stream = stream
+	player.pitch_scale = clampf(pitch, 0.5, 1.6)
 	player.global_position = world_pos
 	player.play()
 

@@ -625,6 +625,8 @@ func _unit_vision_radius(unit: UnitController) -> float:
 	var radius: float = 14.0
 	if stats != null:
 		radius = stats.vision_radius
+	if unit.vision_radius > 0.0:
+		radius = unit.vision_radius
 	if (unit.buff_flags & AbilityManager.BuffFlag.BLOOD_SCENT) != 0:
 		radius += BLOOD_SCENT_VISION
 	elif ability_manager != null and ability_manager.has_blood_scent(unit):

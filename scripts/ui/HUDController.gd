@@ -330,6 +330,9 @@ func _refresh_unit_panel() -> void:
 	if stats != null:
 		display_name = stats.display_name
 		portrait_color = stats.mesh_color
+	if selected_unit.role_id == "elder_vampire":
+		display_name = "%s — %s" % [display_name, VampireSubclasses.display_name(selected_unit.vampire_subclass)]
+		portrait_color = VampireSubclasses.tint_for(selected_unit.vampire_subclass)
 	_portrait.color = portrait_color
 	_unit_name_label.text = display_name
 	_hp_bar.max_value = maxf(selected_unit.max_hp, 1.0)
@@ -367,6 +370,8 @@ func _refresh_ability_bar() -> void:
 			plus_button.visible = false
 			tip_label.text = ""
 			overlay.modulate.a = 0.0
+			var empty_root: Control = slot_data["root"]
+			empty_root.tooltip_text = ""
 			continue
 		var stats: UnitStatsData = GameDatabase.get_unit(selected_unit.role_id)
 		if stats == null or slot_index >= stats.ability_ids.size():
@@ -377,15 +382,20 @@ func _refresh_ability_bar() -> void:
 			tip_label.text = ""
 			overlay.modulate.a = 0.0
 			continue
-		var ability: AbilityData = GameDatabase.get_ability(stats.ability_ids[slot_index])
+		var ability: AbilityData = VampireSubclasses.ability_for_unit_slot(selected_unit, slot_index)
 		if ability == null:
 			continue
 		var rank: int = 0
 		if slot_index < selected_unit.ability_ranks.size():
 			rank = int(selected_unit.ability_ranks[slot_index])
-		name_label.text = "%s\n%s" % [ABILITY_LABELS[slot_index], ability.display_name.substr(0, 8)]
+		name_label.text = "%s\n%s" % [ABILITY_LABELS[slot_index], ability.display_name.substr(0, 10)]
 		rank_label.text = "R%d/%d" % [rank, ability.max_rank]
 		tip_label.text = ability.description
+		var tip_text: String = "%s\n%s" % [ability.display_name, ability.description]
+		var slot_root: Control = slot_data["root"]
+		slot_root.tooltip_text = tip_text
+		var click_button: Button = slot_data["click"]
+		click_button.tooltip_text = tip_text
 		var cd_left: float = 0.0
 		if ability_manager != null:
 			cd_left = ability_manager.cooldown_left(selected_unit, slot_index)
@@ -756,4 +766,5 @@ func _make_ability_slot(slot_index: int, slot_name: String) -> Dictionary:
 		"plus": plus_button,
 		"tooltip": tip_label,
 		"overlay": overlay,
+		"click": click_button,
 	}

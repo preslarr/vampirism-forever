@@ -17,6 +17,8 @@ var ability_manager: AbilityManager = null
 
 var _projectiles: Array[Dictionary] = []
 var _familiar_bounty_ready_at: Dictionary = {}
+var _unit_plagues: Dictionary = {}
+var _building_plagues: Dictionary = {}
 var _match_started: bool = false
 
 
@@ -38,6 +40,8 @@ func begin_match() -> void:
 		return
 	_projectiles.clear()
 	_familiar_bounty_ready_at.clear()
+	_unit_plagues.clear()
+	_building_plagues.clear()
 	_match_started = true
 
 
@@ -102,14 +106,16 @@ func apply_unit_attack(attacker: UnitController, target: UnitController) -> void
 		return
 	if attacker.team == target.team:
 		return
-	var raw: float = attacker.attack_damage
+	var raw: float = attacker.attack_damage * _familiar_aura_damage_mult(attacker)
+	raw = _apply_ambush_bonus(attacker, raw)
 	if attacker.is_ranged:
 		_queue_unit_projectile(attacker, target, raw)
 		return
 	apply_unit_damage(target, raw, attacker.owner_peer_id, attacker.unit_id, true, 0.0, 0.0)
-	AudioDirector.broadcast_world(AudioDirector.SFX_MELEE_HIT, target.global_position)
+	_broadcast_melee_hit(attacker, target.global_position)
+	_apply_necro_plague_to_unit(attacker, target)
 	if attacker.lifesteal_percent > 0.0:
-		var healed: float = mitigate(raw, target.armor) * attacker.lifesteal_percent
+		var healed: float = mitigate(raw, _effective_armor(target)) * attacker.lifesteal_percent
 		attacker.hp = minf(attacker.max_hp, attacker.hp + healed)
 
 
@@ -121,7 +127,8 @@ func apply_building_attack(attacker: UnitController, building_id: int) -> void:
 	var building: BuildingEntity = building_manager.get_building(building_id)
 	if building == null or building.team == attacker.team:
 		return
-	var raw: float = attacker.attack_damage
+	var raw: float = attacker.attack_damage * _familiar_aura_damage_mult(attacker)
+	raw = _apply_ambush_bonus(attacker, raw)
 	if attacker.team == GameManager.Team.VAMPIRE:
 		raw *= attacker.siege_mult
 	var siphon_bonus: float = 0.0
@@ -132,7 +139,8 @@ func apply_building_attack(attacker: UnitController, building_id: int) -> void:
 		_queue_building_projectile(attacker, building, raw)
 		return
 	_resolve_building_hit(attacker.owner_peer_id, attacker.unit_id, building_id, raw, true)
-	AudioDirector.broadcast_world(AudioDirector.SFX_MELEE_HIT, building.footprint_center())
+	_broadcast_melee_hit(attacker, building.footprint_center())
+	_apply_necro_plague_to_building(attacker, building)
 	if siphon_bonus > 0.0 and attacker.is_alive:
 		attacker.hp = minf(attacker.max_hp, attacker.hp + siphon_bonus * 0.5)
 
@@ -185,7 +193,7 @@ func apply_unit_damage(
 	var adjusted_raw: float = raw_damage
 	if ability_manager != null:
 		adjusted_raw *= ability_manager.mist_damage_mult(target)
-	var final_damage: float = mitigate(adjusted_raw, target.armor)
+	var final_damage: float = mitigate(adjusted_raw, _effective_armor(target))
 	if ability_manager != null:
 		final_damage = ability_manager.absorb_shield_damage(target, final_damage)
 	if final_damage <= 0.0:
@@ -286,6 +294,7 @@ func _physics_process(delta: float) -> void:
 	if not _is_authority() or not _match_started or not _combat_allowed():
 		return
 	_tick_projectiles(delta)
+	_tick_plagues(delta)
 
 
 @rpc("authority", "call_local", "unreliable_ordered")
@@ -548,6 +557,150 @@ func _combat_allowed() -> bool:
 		GameManager.match_state == GameManager.MatchState.HEADSTART
 		or GameManager.match_state == GameManager.MatchState.HUNT
 	)
+
+
+func apply_necro_plague_unit(attacker: UnitController, target: UnitController) -> void:
+	_apply_necro_plague_to_unit(attacker, target)
+
+
+func apply_necro_plague_building(attacker: UnitController, building: BuildingEntity) -> void:
+	_apply_necro_plague_to_building(attacker, building)
+
+
+func _apply_ambush_bonus(attacker: UnitController, raw: float) -> float:
+	if attacker == null or not attacker.has_ambush():
+		return raw
+	var spec: Dictionary = VampireSubclasses.spec_for(attacker.vampire_subclass)
+	var bonus: float = float(spec.get("ambush_bonus", 0.0))
+	attacker.consume_ambush()
+	if bonus <= 0.0:
+		return raw
+	return raw * (1.0 + bonus)
+
+
+func _apply_necro_plague_to_unit(attacker: UnitController, target: UnitController) -> void:
+	if attacker == null or target == null or not target.is_alive:
+		return
+	if attacker.role_id != "elder_vampire":
+		return
+	if VampireSubclasses.normalize(attacker.vampire_subclass) != VampireSubclasses.NECRO_ALCHEMIST:
+		return
+	var spec: Dictionary = VampireSubclasses.spec_for(attacker.vampire_subclass)
+	_unit_plagues[target.unit_id] = {
+		"dps": float(spec.get("plague_dps", 0.0)),
+		"left": VampireSubclasses.PLAGUE_DURATION_SEC,
+		"accum": 0.0,
+		"attacker_peer_id": attacker.owner_peer_id,
+		"attacker_unit_id": attacker.unit_id,
+	}
+
+
+func _apply_necro_plague_to_building(attacker: UnitController, building: BuildingEntity) -> void:
+	if attacker == null or building == null:
+		return
+	if attacker.role_id != "elder_vampire":
+		return
+	if VampireSubclasses.normalize(attacker.vampire_subclass) != VampireSubclasses.NECRO_ALCHEMIST:
+		return
+	var spec: Dictionary = VampireSubclasses.spec_for(attacker.vampire_subclass)
+	_building_plagues[building.building_id] = {
+		"dps": float(spec.get("plague_dps", 0.0)) * 0.7,
+		"left": VampireSubclasses.PLAGUE_DURATION_SEC,
+		"accum": 0.0,
+		"attacker_peer_id": attacker.owner_peer_id,
+		"attacker_unit_id": attacker.unit_id,
+	}
+
+
+func _tick_plagues(delta: float) -> void:
+	var unit_ids: Array = _unit_plagues.keys()
+	for unit_id_variant: Variant in unit_ids:
+		var unit_id: int = int(unit_id_variant)
+		if not _unit_plagues.has(unit_id):
+			continue
+		var plague: Dictionary = _unit_plagues[unit_id]
+		plague["left"] = float(plague.get("left", 0.0)) - delta
+		plague["accum"] = float(plague.get("accum", 0.0)) + delta
+		_unit_plagues[unit_id] = plague
+		var target: UnitController = find_unit(unit_id)
+		if target != null and target.is_alive and float(plague.get("accum", 0.0)) >= 0.5:
+			apply_unit_damage(
+				target,
+				float(plague.get("dps", 0.0)) * float(plague.get("accum", 0.0)),
+				int(plague.get("attacker_peer_id", 0)),
+				int(plague.get("attacker_unit_id", -1)),
+				false,
+				0.0,
+				0.0
+			)
+			plague["accum"] = 0.0
+			_unit_plagues[unit_id] = plague
+		if float(plague.get("left", 0.0)) <= 0.0 or target == null or not target.is_alive:
+			_unit_plagues.erase(unit_id)
+	var building_ids: Array = _building_plagues.keys()
+	for building_id_variant: Variant in building_ids:
+		var building_id: int = int(building_id_variant)
+		if not _building_plagues.has(building_id):
+			continue
+		var plague: Dictionary = _building_plagues[building_id]
+		plague["left"] = float(plague.get("left", 0.0)) - delta
+		plague["accum"] = float(plague.get("accum", 0.0)) + delta
+		_building_plagues[building_id] = plague
+		if float(plague.get("accum", 0.0)) >= 0.5:
+			_resolve_building_hit(
+				int(plague.get("attacker_peer_id", 0)),
+				int(plague.get("attacker_unit_id", -1)),
+				building_id,
+				float(plague.get("dps", 0.0)) * float(plague.get("accum", 0.0)),
+				false
+			)
+			plague["accum"] = 0.0
+			_building_plagues[building_id] = plague
+		if float(plague.get("left", 0.0)) <= 0.0:
+			_building_plagues.erase(building_id)
+
+
+func _familiar_aura_damage_mult(attacker: UnitController) -> float:
+	if attacker == null or attacker.role_id != "familiar":
+		return 1.0
+	var aura: Dictionary = _nearby_necro_aura(attacker)
+	return float(aura.get("familiar_damage_mult", 1.0))
+
+
+func _effective_armor(target: UnitController) -> float:
+	if target == null:
+		return 0.0
+	var armor: float = target.armor
+	if target.role_id == "familiar":
+		var aura: Dictionary = _nearby_necro_aura(target)
+		armor += float(aura.get("familiar_armor_bonus", 0.0))
+	return armor
+
+
+func _nearby_necro_aura(unit: UnitController) -> Dictionary:
+	var fallback: Dictionary = {"familiar_damage_mult": 1.0, "familiar_armor_bonus": 0.0}
+	if unit == null:
+		return fallback
+	for other: UnitController in living_units():
+		if other.role_id != "elder_vampire":
+			continue
+		if VampireSubclasses.normalize(other.vampire_subclass) != VampireSubclasses.NECRO_ALCHEMIST:
+			continue
+		if _xz_distance(unit.global_position, other.global_position) > VampireSubclasses.FAMILIAR_AURA_RADIUS:
+			continue
+		return VampireSubclasses.spec_for(other.vampire_subclass)
+	return fallback
+
+
+func _broadcast_melee_hit(attacker: UnitController, world_pos: Vector3) -> void:
+	AudioDirector.broadcast_world(AudioDirector.SFX_MELEE_HIT, world_pos)
+	if attacker == null or attacker.role_id != "elder_vampire":
+		return
+	var spec: Dictionary = VampireSubclasses.spec_for(attacker.vampire_subclass)
+	var pitch: float = float(spec.get("spawn_pitch", 1.0))
+	if absf(pitch - 1.0) < 0.05:
+		return
+	AudioDirector.broadcast_world(str(spec.get("spawn_sfx", AudioDirector.SFX_MELEE_HIT)), world_pos)
 
 
 func _is_authority() -> bool:

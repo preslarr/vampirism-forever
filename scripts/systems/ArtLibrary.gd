@@ -59,7 +59,8 @@ static func attach_unit_visual(
 	visual_root: Node3D,
 	role_id: String,
 	team: int,
-	collision_radius: float
+	collision_radius: float,
+	subclass_id: String = ""
 ) -> AnimationPlayer:
 	_clear_children(visual_root)
 	var feet_offset: float = -(collision_radius + 0.7)
@@ -72,8 +73,13 @@ static func attach_unit_visual(
 	model.rotation_degrees.y = 180.0
 	_fit_unit_model(model, role_id)
 	model.position.y += feet_offset
-	FogOfWarManager.apply_fog_to_tree(model, _unit_fallback_color(role_id))
+	var fallback: Color = _unit_fallback_color(role_id)
+	if role_id == "elder_vampire" and not subclass_id.is_empty():
+		fallback = VampireSubclasses.tint_for(subclass_id)
+	FogOfWarManager.apply_fog_to_tree(model, fallback)
 	_add_team_ring(visual_root, team, feet_offset)
+	if role_id == "elder_vampire" and not subclass_id.is_empty():
+		_add_subclass_aura(visual_root, subclass_id, feet_offset)
 	var player: AnimationPlayer = _find_animation_player(model)
 	if player == null:
 		player = AnimationPlayer.new()
@@ -81,6 +87,38 @@ static func attach_unit_visual(
 		model.add_child(player)
 	_ensure_unit_animations(player, model, role_id)
 	return player
+
+
+static func apply_subclass_identity(visual_root: Node3D, subclass_id: String) -> void:
+	if visual_root == null:
+		return
+	_add_subclass_aura(visual_root, subclass_id, -1.45)
+
+
+static func _add_subclass_aura(visual_root: Node3D, subclass_id: String, feet_offset: float) -> void:
+	var existing: Node = visual_root.get_node_or_null("SubclassAura")
+	if existing != null:
+		existing.free()
+	var aura: MeshInstance3D = MeshInstance3D.new()
+	aura.name = "SubclassAura"
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = 0.70
+	torus.outer_radius = 0.98
+	torus.rings = 12
+	torus.ring_segments = 16
+	aura.mesh = torus
+	aura.position = Vector3(0.0, feet_offset + 0.05, 0.0)
+	aura.rotation_degrees.x = 90.0
+	var color: Color = VampireSubclasses.aura_for(subclass_id)
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.albedo_color = color
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.emission_enabled = true
+	material.emission = Color(color.r, color.g, color.b)
+	material.emission_energy_multiplier = 0.8
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	aura.material_override = material
+	visual_root.add_child(aura)
 
 
 static func attach_building_visual(

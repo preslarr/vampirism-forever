@@ -155,6 +155,18 @@ func request_sun_flare(building_id: int) -> void:
 		_server_sun_flare(1, building_id)
 
 
+func server_cast_for(peer_id: int, unit_id: int, slot: int, target_pos: Vector3, target_id: int) -> void:
+	if not _is_authority():
+		return
+	_server_cast_ability(peer_id, unit_id, slot, target_pos, target_id)
+
+
+func server_level_for(peer_id: int, unit_id: int, slot: int) -> void:
+	if not _is_authority():
+		return
+	_server_level_ability(peer_id, unit_id, slot)
+
+
 func sync_unit_abilities(unit: UnitController) -> void:
 	if unit == null or not _is_authority():
 		return
@@ -1053,6 +1065,8 @@ func _sync_owner_state(peer_id: int, unit: UnitController) -> void:
 		local_sun_flare_cd = sun_cd
 		ability_state_changed.emit()
 		return
+	if not GameManager.can_rpc_to_peer(peer_id):
+		return
 	rpc_owner_ability_state.rpc_id(peer_id, unit_id, cds, ranks, skill_points, sun_cd)
 
 
@@ -1325,6 +1339,8 @@ func _to_int_array(source: Array, size: int) -> Array[int]:
 func _reject(peer_id: int, reason: String) -> void:
 	if not NetworkManager.has_active_peer():
 		action_rejected.emit(reason)
+		return
+	if not GameManager.can_rpc_to_peer(peer_id):
 		return
 	rpc_action_rejected.rpc_id(peer_id, reason)
 

@@ -337,12 +337,15 @@ Coordinates are in grid cells `(0..95, 0..95)`, center at `(48, 48)`:
 3. **Human Starting Spawn Pads (`8` pads on the Central Ring, radius `14` cells from center):**
    * Located at `(48, 34)`, `(48, 62)`, `(34, 48)`, `(62, 48)`, `(38, 38)`, `(58, 38)`, `(38, 58)`, `(58, 58)` — all `NO_BUILD` plaza tiles so Humans can immediately scatter in any direction.
 4. **8 Handcrafted Base Pockets (1 per compass sector — N, NE, E, SE, S, SW, W, NW):**
-   * Each pocket is defined by a structured dictionary in `MapBlueprint.gd`: `{ "name": String, "rect": Rect2i, "choke_side": String, "choke_width": int, "trees": Array[Vector2i] }`:
-     * **4 Corner Pockets (NW, NE, SE, SW):** `14x14` interior, **narrow `2`-cell chokepoint** (easy to defend with 2 walls!), `6` indestructible trees clustered in the back corner.
-     * **4 Cardinal Pockets (N, S, E, W):** `16x12` interior, **wider `3`-cell chokepoint** (harder to hold, requires 3 walls), `10` indestructible trees inside (higher Woodcutter's Hut potential!).
-   * Every pocket's chokepoint entrance has `2` cells of `GROUND` buildable tiles right inside the throat (so walls snap flush with the cliffs without gaps!) and `NO_BUILD` directly outside on the main road.
-5. **4 Mid-Map Rich Tree Groves (High-Risk Greedy Lumber):**
-   * Open clusters of `8` trees each halfway between the central plaza and the corner pockets—completely exposed, rewarding brave early-game expansion.
+   * Each pocket is defined by a structured dictionary in `MapBlueprint.gd` with `name`, `archetype`, `rect`, `chokes`, `trees`, `sample`, and `throat`.
+   * **Tight defensive coves:** `NW Raven Cove` (2-cell south choke), `W Briar Pinch` (1-cell east choke), `SE Thorn Nest` (2-cell north choke). Compact interiors with trees tucked in the back corner.
+   * **Gauntlet pockets:** `N Moonwell` (curved approach into a 2-cell choke), `NE Ashen L` and `SW Widow Bend` (L-shaped 2-cell corridors ideal for wall-and-tower crossfire).
+   * **Eco pockets:** `E Twin Gate` (dual choke: 3-cell west + 2-cell south, large interior) and `S Harvest Basin` (wide 4-cell north choke). Abundant tree groves and room for farms plus a `2x2` `Slayer's Guild`.
+   * Every pocket choke is `GROUND` so walls snap flush with the cliffs, with `NO_BUILD` road tiles directly outside on the canyon approach.
+5. **Canyon Roads, Ambush Intersections & High-Risk Groves:**
+   * Winding `NO_BUILD` cliff canyons connect the Sanctum plaza to every pocket, with widened ambush disks at mid-map junctions.
+   * High-risk tree groves sit in small buildable clearings off the main roads, rewarding greedy lumber during `HEADSTART`.
+   * Playable cells stay on the `Y = 0` plane. Visual height comes from terraced multi-tier cliffs, raised perimeter ridges, canyon overlooks, road/moss/stone ground tiles, and a Blood Sanctum basin/dais.
 
 ### 4.3 `GridManager` Responsibilities
 * Maintains `cells: PackedByteArray` (`96 * 96`), `building_occupancy: Dictionary` (`Vector2i -> int` building_id), and `tree_positions: Array[Vector2i]`.

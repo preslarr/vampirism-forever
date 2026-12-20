@@ -11,6 +11,8 @@ var _fog_overlay: TextureRect = null
 var _markers: Control = null
 var _dragging: bool = false
 var _terrain_built: bool = false
+var _terrain_signature: int = 0
+var _terrain_refresh_left: float = 0.0
 
 
 func _ready() -> void:
@@ -20,9 +22,11 @@ func _ready() -> void:
 	set_process(true)
 
 
-func _process(_delta: float) -> void:
-	if not _terrain_built:
+func _process(delta: float) -> void:
+	_terrain_refresh_left -= delta
+	if not _terrain_built or _terrain_refresh_left <= 0.0:
 		_rebuild_terrain()
+		_terrain_refresh_left = 0.45
 	_refresh_fog()
 	if _markers != null:
 		_markers.queue_redraw()
@@ -86,12 +90,16 @@ func _rebuild_terrain() -> void:
 	var grid: GridManager = _grid_manager()
 	if grid == null or grid.cells.is_empty():
 		return
+	var signature: int = _grid_signature(grid)
+	if _terrain_built and signature == _terrain_signature:
+		return
 	var image: Image = Image.create(GridManager.GRID_WIDTH, GridManager.GRID_HEIGHT, false, Image.FORMAT_RGBA8)
 	for y: int in range(GridManager.GRID_HEIGHT):
 		for x: int in range(GridManager.GRID_WIDTH):
-			image.set_pixel(x, y, _cell_color(grid.get_cell(Vector2i(x, y))))
+			image.set_pixel(x, y, _cell_color(grid, Vector2i(x, y)))
 	_terrain.texture = ImageTexture.create_from_image(image)
 	_terrain_built = true
+	_terrain_signature = signature
 
 
 func _refresh_fog() -> void:
@@ -114,7 +122,7 @@ func _on_markers_draw() -> void:
 
 
 func _draw_buildings() -> void:
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_root()
 	if world == null:
 		return
 	var buildings_root: Node = world.get_node_or_null("Buildings")
@@ -132,7 +140,7 @@ func _draw_buildings() -> void:
 
 
 func _draw_units() -> void:
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_root()
 	if world == null:
 		return
 	var units_root: Node = world.get_node_or_null("Units")
@@ -156,7 +164,7 @@ func _draw_units() -> void:
 
 
 func _draw_wards() -> void:
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_root()
 	if world == null:
 		return
 	var wards_root: Node = world.get_node_or_null("Wards")
@@ -185,7 +193,7 @@ func _draw_scent_ping() -> void:
 
 
 func _draw_camera_frustum() -> void:
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_root()
 	if world == null:
 		return
 	var camera_rig: Node = world.get_node_or_null("IsometricCamera")
@@ -227,33 +235,82 @@ func _world_xz_to_minimap(world_xz: Vector2) -> Vector2:
 	return Vector2((world_xz.x / MAP_SIZE) * size.x, (world_xz.y / MAP_SIZE) * size.y)
 
 
-func _cell_color(cell_type: int) -> Color:
+func _grid_signature(grid: GridManager) -> int:
+	var signature: int = 17
+	for i: int in range(grid.cells.size()):
+		signature = int((signature * 33 + int(grid.cells[i])) % 2147483647)
+	return signature
+
+
+func _cell_color(grid: GridManager, cell: Vector2i) -> Color:
+	var cell_type: int = grid.get_cell(cell)
 	match cell_type:
 		GridManager.CellType.CLIFF:
-			return Color(0.28, 0.24, 0.22)
+			if cell.x < 3 or cell.x > 92 or cell.y < 3 or cell.y > 92:
+				return Color(0.18, 0.16, 0.15)
+			if _is_sanctum_ring(cell):
+				return Color(0.34, 0.14, 0.16)
+			return Color(0.30, 0.26, 0.23)
 		GridManager.CellType.TREE:
-			return Color(0.14, 0.38, 0.16)
+			return Color(0.12, 0.40, 0.16)
 		GridManager.CellType.SANCTUM_FLOOR:
-			return Color(0.42, 0.12, 0.14)
+			return Color(0.50, 0.12, 0.16)
 		GridManager.CellType.SANCTUM_GATE:
-			return Color(0.55, 0.12, 0.12)
+			return Color(0.72, 0.16, 0.14)
 		GridManager.CellType.NO_BUILD:
-			return Color(0.40, 0.50, 0.30)
+			if cell.x >= 36 and cell.x <= 59 and cell.y >= 36 and cell.y <= 59:
+				return Color(0.46, 0.42, 0.34)
+			return Color(0.52, 0.42, 0.26)
 		GridManager.CellType.BUILDING:
-			return Color(0.50, 0.46, 0.32)
+			return Color(0.58, 0.50, 0.32)
 		_:
-			return Color(0.36, 0.48, 0.28)
+			if _is_choke_cell(cell):
+				return Color(0.58, 0.50, 0.28)
+			return Color(0.34, 0.50, 0.28)
+
+
+func _is_sanctum_ring(cell: Vector2i) -> bool:
+	if cell.x < 42 or cell.x > 53 or cell.y < 42 or cell.y > 53:
+		return false
+	return cell.x == 42 or cell.x == 53 or cell.y == 42 or cell.y == 53
+
+
+func _is_choke_cell(cell: Vector2i) -> bool:
+	var world: Node = _world_root()
+	if world == null:
+		return false
+	var blueprint_variant: Variant = world.get("blueprint")
+	if blueprint_variant == null:
+		return false
+	var blueprint: MapBlueprint = blueprint_variant as MapBlueprint
+	if blueprint == null:
+		return false
+	for pocket: Dictionary in blueprint.pockets:
+		var chokes: Array = pocket.get("chokes", [])
+		if chokes.has(cell):
+			return true
+	return false
+
+
+func _world_root() -> Node:
+	var scene: Node = get_tree().current_scene
+	if scene != null and scene.get_node_or_null("Systems/GridManager") != null:
+		return scene
+	var found: Node = get_tree().root.find_child("GameWorld", true, false)
+	if found != null:
+		return found
+	return scene
 
 
 func _grid_manager() -> GridManager:
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_root()
 	if world == null:
 		return null
 	return world.get_node_or_null("Systems/GridManager") as GridManager
 
 
 func _fog_manager() -> FogOfWarManager:
-	var world: Node = get_tree().current_scene
+	var world: Node = _world_root()
 	if world == null:
 		return null
 	return world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager

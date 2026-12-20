@@ -79,10 +79,13 @@ func _ready() -> void:
 		apply_saved_progress(spawn_snapshot)
 	collision_layer = 2 if role_id == "human" or role_id == "slayer" else 4
 	collision_mask = 1 | 8 | 16 | 32
+	net_pos = global_position
+	net_yaw = rotation.y
 	_build_body()
 	net_pos = global_position
 	net_yaw = rotation.y
 	_configure_synchronizer()
+	_apply_spawn_fog_visibility()
 	if _is_network_client():
 		set_physics_process(false)
 
@@ -179,6 +182,46 @@ func is_locally_owned() -> bool:
 	if multiplayer.multiplayer_peer == null:
 		return true
 	return owner_peer_id == multiplayer.get_unique_id()
+
+
+func synchronizer() -> MultiplayerSynchronizer:
+	return _synchronizer
+
+
+func chase_target_id() -> int:
+	return _target_unit_id
+
+
+func is_fog_visible() -> bool:
+	if _visual_root == null:
+		return team == GameManager.local_team
+	return _visual_root.visible
+
+
+func apply_fog_visibility(is_visible: bool) -> void:
+	var was_visible: bool = is_fog_visible()
+	if _visual_root != null:
+		_visual_root.visible = is_visible
+	if is_visible:
+		collision_layer = 2 if role_id == "human" or role_id == "slayer" else 4
+		if not was_visible:
+			global_position = net_pos
+			rotation.y = net_yaw
+	else:
+		collision_layer = 0
+
+
+func drop_hidden_chase(last_known: Vector3) -> void:
+	_target_unit_id = -1
+	_pending_building_action = MoveState.IDLE
+	_command_kind = CommandKind.MOVE
+	_command_target = last_known
+	_follow_path_to(last_known)
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_set_fog_visibility(is_visible: bool) -> void:
+	apply_fog_visibility(is_visible)
 
 
 func command_move(target_pos: Vector3) -> void:
@@ -336,6 +379,9 @@ func rpc_cmd_attack_unit(target_unit_id: int) -> void:
 		return
 	var target: UnitController = combat_manager.find_unit(target_unit_id)
 	if target == null or not target.is_alive or target.team == team:
+		return
+	var fog: FogOfWarManager = _fog_manager()
+	if fog != null and not fog.team_can_see_unit(team, target):
 		return
 	command_attack_unit(target_unit_id)
 
@@ -526,7 +572,7 @@ func _configure_synchronizer() -> void:
 		add_child(_synchronizer)
 	_synchronizer.root_path = NodePath("..")
 	_synchronizer.replication_interval = 0.05
-	_synchronizer.public_visibility = true
+	_synchronizer.public_visibility = false
 	var config: SceneReplicationConfig = SceneReplicationConfig.new()
 	_add_sync_property(config, "net_pos")
 	_add_sync_property(config, "net_yaw")
@@ -597,6 +643,21 @@ func _build_body() -> void:
 	_visual_root.add_child(nose)
 
 	global_position.y = collision_radius + 0.7
+	_apply_spawn_fog_visibility()
+
+
+func _apply_spawn_fog_visibility() -> void:
+	var show_at_spawn: bool = true
+	if NetworkManager.has_active_peer():
+		show_at_spawn = team == GameManager.local_team
+	apply_fog_visibility(show_at_spawn)
+
+
+func _fog_manager() -> FogOfWarManager:
+	var world: Node = _world_node()
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager
 
 
 func _face_direction(direction: Vector3) -> void:
@@ -731,6 +792,10 @@ func _tick_attack_unit(delta: float) -> void:
 		command_stop()
 		return
 	if is_ethereal():
+		return
+	var fog: FogOfWarManager = _fog_manager()
+	if fog != null and not fog.team_can_see_unit(team, target):
+		drop_hidden_chase(target.global_position)
 		return
 	if not _in_unit_attack_range(target):
 		_chase_repath_left -= delta

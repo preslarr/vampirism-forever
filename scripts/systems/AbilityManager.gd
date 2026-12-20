@@ -11,6 +11,7 @@ enum BuffFlag {
 	ASCENDED = 16,
 	SHIELD = 32,
 	BUILDING_INVULN = 64,
+	BLOOD_SCENT = 128,
 }
 
 const SLOT_COUNT: int = 4
@@ -108,6 +109,15 @@ func is_rooted(unit: UnitController) -> bool:
 
 func is_ethereal(unit: UnitController) -> bool:
 	return unit != null and (unit.buff_flags & BuffFlag.ETHEREAL_MIST) != 0
+
+
+func has_blood_scent(unit: UnitController) -> bool:
+	if unit == null:
+		return false
+	if (unit.buff_flags & BuffFlag.BLOOD_SCENT) != 0:
+		return true
+	var buff: Dictionary = _buff_dict(unit.unit_id)
+	return float(buff.get("scent_left", 0.0)) > 0.0
 
 
 func is_building_invulnerable(building_id: int) -> bool:
@@ -300,6 +310,9 @@ func rpc_action_rejected(reason: String) -> void:
 
 @rpc("authority", "call_local", "unreliable_ordered")
 func rpc_spawn_ability_vfx(style: String, from_pos: Vector3, to_pos: Vector3, radius: float, duration: float) -> void:
+	var fog: FogOfWarManager = _fog_manager()
+	if fog != null:
+		fog.note_client_reveal(style, from_pos, to_pos, radius, duration)
 	_spawn_ability_visual(style, from_pos, to_pos, radius, duration)
 
 
@@ -408,7 +421,7 @@ func _server_sun_flare(peer_id: int, building_id: int) -> void:
 	var center: Vector3 = building.footprint_center()
 	_add_reveal_zone(center, ability.radius, GameManager.Team.HUMAN, ability.values_secondary[0], true)
 	_sun_flare_cd[building_id] = ability.cooldowns[0]
-	_broadcast_vfx("sun_flare", center, center, ability.radius, ability.values_secondary[0])
+	_broadcast_vfx("sun_flare", center, center, ability.radius, ability.values_secondary[0], GameManager.Team.HUMAN)
 	_sync_owner_state(peer_id, null)
 
 
@@ -484,7 +497,7 @@ func _cast_emergency_repair(_unit: UnitController, ability: AbilityData, buildin
 func _cast_silver_flare(unit: UnitController, ability: AbilityData, target_pos: Vector3) -> bool:
 	var duration: float = _value_at(ability.values_secondary, 1)
 	_add_reveal_zone(target_pos, ability.radius, GameManager.Team.HUMAN, duration, true)
-	_broadcast_vfx("flare", unit.global_position, target_pos, ability.radius, duration)
+	_broadcast_vfx("flare", unit.global_position, target_pos, ability.radius, duration, GameManager.Team.HUMAN)
 	return true
 
 
@@ -725,12 +738,13 @@ func _cast_blood_scent(unit: UnitController, ability: AbilityData, rank: int) ->
 	buff["scent_move"] = move_bonus
 	buff["scent_vision"] = BLOOD_SCENT_VISION
 	_unit_buffs[unit.unit_id] = buff
+	_set_flag(unit, BuffFlag.BLOOD_SCENT)
 	var nearest: UnitController = _nearest_human(unit.global_position)
 	var pulse_to: Vector3 = unit.global_position + Vector3(0.0, 0.0, -8.0)
 	if nearest != null:
 		pulse_to = nearest.global_position
 	_add_reveal_zone(unit.global_position, ability.radius + BLOOD_SCENT_VISION, GameManager.Team.VAMPIRE, duration, false)
-	_broadcast_vfx("scent", unit.global_position, pulse_to, 2.0, duration)
+	_broadcast_vfx("scent", unit.global_position, pulse_to, 2.0, duration, GameManager.Team.VAMPIRE)
 	return true
 
 
@@ -765,6 +779,9 @@ func _validate_target(unit: UnitController, ability: AbilityData, target_pos: Ve
 				return false
 			var enemy: UnitController = combat_manager.find_unit(target_id)
 			if enemy == null or not enemy.is_alive or enemy.team == unit.team:
+				return false
+			var fog: FogOfWarManager = _fog_manager()
+			if fog != null and not fog.team_can_see_unit(unit.team, enemy):
 				return false
 			return _xz_distance(unit.global_position, enemy.global_position) <= ability.cast_range + enemy.collision_radius
 		AbilityData.TargetType.BUILDING_ALLY:
@@ -940,6 +957,10 @@ func _tick_buffs(delta: float) -> void:
 				_set_flag(unit, BuffFlag.SLOWED)
 			else:
 				_clear_flag(unit, BuffFlag.SLOWED)
+			if float(buff.get("scent_left", 0.0)) <= 0.0:
+				_clear_flag(unit, BuffFlag.BLOOD_SCENT)
+			else:
+				_set_flag(unit, BuffFlag.BLOOD_SCENT)
 		_unit_buffs[unit_id] = buff
 		if buff.is_empty():
 			_unit_buffs.erase(unit_id)
@@ -1034,11 +1055,32 @@ func _sync_owner_state(peer_id: int, unit: UnitController) -> void:
 	rpc_owner_ability_state.rpc_id(peer_id, unit_id, cds, ranks, skill_points, sun_cd)
 
 
-func _broadcast_vfx(style: String, from_pos: Vector3, to_pos: Vector3, radius: float, duration: float) -> void:
+func _broadcast_vfx(
+	style: String,
+	from_pos: Vector3,
+	to_pos: Vector3,
+	radius: float,
+	duration: float,
+	always_team: int = -1
+) -> void:
 	if not NetworkManager.has_active_peer():
+		var fog_local: FogOfWarManager = _fog_manager()
+		if fog_local != null:
+			fog_local.note_client_reveal(style, from_pos, to_pos, radius, duration)
 		_spawn_ability_visual(style, from_pos, to_pos, radius, duration)
 		return
-	rpc_spawn_ability_vfx.rpc(style, from_pos, to_pos, radius, duration)
+	var fog: FogOfWarManager = _fog_manager()
+	if fog == null:
+		rpc_spawn_ability_vfx.rpc(style, from_pos, to_pos, radius, duration)
+		return
+	if always_team >= 0:
+		fog.send_rpc_to_team_or_seeing(to_pos, always_team, func(peer_id: int) -> void:
+			rpc_spawn_ability_vfx.rpc_id(peer_id, style, from_pos, to_pos, radius, duration)
+		)
+		return
+	fog.send_rpc_to_seeing_peers_at(from_pos, to_pos, func(peer_id: int) -> void:
+		rpc_spawn_ability_vfx.rpc_id(peer_id, style, from_pos, to_pos, radius, duration)
+	)
 
 
 func _spawn_ability_visual(style: String, from_pos: Vector3, to_pos: Vector3, radius: float, duration: float) -> void:
@@ -1183,6 +1225,13 @@ func _find_unit(unit_id: int) -> UnitController:
 	if combat_manager != null:
 		return combat_manager.find_unit(unit_id)
 	return null
+
+
+func _fog_manager() -> FogOfWarManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager
 
 
 func _nearest_human(from_pos: Vector3) -> UnitController:

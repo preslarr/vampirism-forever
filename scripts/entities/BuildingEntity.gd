@@ -128,6 +128,29 @@ func is_damaged() -> bool:
 	return hp < max_hp - 0.01
 
 
+func set_fog_visible(show_building: bool) -> void:
+	visible = show_building
+	collision_layer = 8 if show_building else 0
+
+
+func _tower_can_see(target: UnitController) -> bool:
+	if target == null:
+		return false
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return true
+	var fog: FogOfWarManager = world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager
+	if fog == null:
+		if _data != null and target.is_ethereal() and not _data.true_sight:
+			return false
+		return true
+	if target.is_ethereal():
+		if _data == null or not _data.true_sight:
+			return false
+		return fog.team_can_see_unit(team, target) or fog.team_has_vision(team, target.global_position)
+	return fog.team_can_see_unit(team, target)
+
+
 func refresh_visuals() -> void:
 	_ensure_visuals()
 	if _data == null:
@@ -145,12 +168,7 @@ func refresh_visuals() -> void:
 		_mesh_instance.mesh = box
 	box.size = size
 	_mesh_instance.position = Vector3(0.0, height * 0.5, 0.0)
-	var material: StandardMaterial3D = _mesh_instance.material_override as StandardMaterial3D
-	if material == null:
-		material = StandardMaterial3D.new()
-		_mesh_instance.material_override = material
-	material.albedo_color = color
-	material.roughness = 0.82
+	FogOfWarManager.apply_fog_shader(_mesh_instance, color)
 
 	var shape: BoxShape3D = _collision_shape.shape as BoxShape3D
 	if shape == null:
@@ -195,7 +213,8 @@ func _physics_process(delta: float) -> void:
 	var target: UnitController = _combat_manager.closest_enemy_in_range(
 		footprint_center(),
 		_data.attack_range,
-		team
+		team,
+		_data.true_sight
 	)
 	if target == null:
 		return

@@ -40,6 +40,45 @@ func set_follow_target(target: Node3D) -> void:
 		snap_to_target()
 
 
+func pan_to(world_pos: Vector3) -> void:
+	camera_locked = false
+	_desired = _clamped_target(world_pos)
+	_target = _desired
+	global_position = Vector3(_target.x, 0.0, _target.z)
+	_apply_camera_transform()
+
+
+func look_target() -> Vector3:
+	return _target
+
+
+func ground_frustum_corners() -> PackedVector2Array:
+	var corners: PackedVector2Array = PackedVector2Array()
+	if camera == null:
+		return corners
+	var viewport: Viewport = get_viewport()
+	if viewport == null:
+		return corners
+	var size: Vector2 = viewport.get_visible_rect().size
+	var screen_corners: Array[Vector2] = [
+		Vector2(0.0, 0.0),
+		Vector2(size.x, 0.0),
+		Vector2(size.x, size.y),
+		Vector2(0.0, size.y),
+	]
+	var plane: Plane = Plane(Vector3.UP, 0.0)
+	for screen_pos: Vector2 in screen_corners:
+		var origin: Vector3 = camera.project_ray_origin(screen_pos)
+		var direction: Vector3 = camera.project_ray_normal(screen_pos)
+		var hit: Variant = plane.intersects_ray(origin, direction)
+		if hit is Vector3:
+			var point: Vector3 = hit
+			corners.append(Vector2(point.x, point.z))
+		else:
+			corners.append(Vector2(_target.x, _target.z))
+	return corners
+
+
 func snap_to_target() -> void:
 	if follow_target == null:
 		return

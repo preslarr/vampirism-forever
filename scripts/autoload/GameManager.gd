@@ -548,6 +548,7 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_begin_economy_match()
 	_begin_combat_match()
 	_begin_ability_match()
+	_begin_fog_match()
 	if not _spawn_match_units():
 		return
 	_spawned_match_units = true
@@ -841,6 +842,15 @@ func _begin_ability_match() -> void:
 	var ability_manager: AbilityManager = world.get_node_or_null("Systems/AbilityManager") as AbilityManager
 	if ability_manager != null:
 		ability_manager.begin_match()
+
+
+func _begin_fog_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var fog_manager: FogOfWarManager = world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager
+	if fog_manager != null:
+		fog_manager.begin_match()
 
 
 func _send_building_snapshot(peer_id: int) -> void:

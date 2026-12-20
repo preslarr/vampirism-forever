@@ -381,11 +381,8 @@ func _spawn_box_body(
 	parent.add_child(body)
 
 
-func _material(color: Color) -> StandardMaterial3D:
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = color
-	material.roughness = 0.85
-	return material
+func _material(color: Color) -> ShaderMaterial:
+	return FogOfWarManager.make_fog_material(color)
 
 
 func _set_cell(cells: PackedByteArray, cell: Vector2i, cell_type: int) -> void:

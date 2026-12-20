@@ -426,6 +426,7 @@ func rpc_building_spawned(
 	if not _is_authority():
 		_occupy_record(record)
 	_spawn_entity(record)
+	_apply_spawn_fog(building_id)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -441,7 +442,11 @@ func rpc_building_hp_updated(
 	var entity: BuildingEntity = get_building(building_id)
 	if entity == null:
 		return
-	entity.apply_hp(hp, max_hp, construction_left, upgrade_left)
+	var fog: FogOfWarManager = _fog_manager()
+	if fog != null and not fog.should_apply_building_update(building_id, entity.team):
+		fog.remember_pending_building_hp(building_id, hp, max_hp, construction_left, upgrade_left)
+	else:
+		entity.apply_hp(hp, max_hp, construction_left, upgrade_left)
 	if _buildings.has(building_id):
 		var record: Dictionary = _buildings[building_id]
 		record["hp"] = hp
@@ -705,6 +710,25 @@ func _spawn_entity(record: Dictionary) -> void:
 	buildings_root.add_child(entity)
 	entity.configure(record)
 	entity.bind_combat(_combat_manager())
+	_apply_spawn_fog(int(record["building_id"]))
+
+
+func _apply_spawn_fog(building_id: int) -> void:
+	var entity: BuildingEntity = get_building(building_id)
+	if entity == null:
+		return
+	if entity.team == GameManager.local_team:
+		return
+	var fog: FogOfWarManager = _fog_manager()
+	if fog == null or not fog.is_locally_explored(entity.footprint_center()):
+		entity.set_fog_visible(false)
+
+
+func _fog_manager() -> FogOfWarManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager
 
 
 func _combat_manager() -> CombatManager:

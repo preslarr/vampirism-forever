@@ -68,14 +68,26 @@ func living_units() -> Array[UnitController]:
 	return result
 
 
-func closest_enemy_in_range(from_pos: Vector3, attack_range: float, attacker_team: int) -> UnitController:
+func closest_enemy_in_range(
+	from_pos: Vector3,
+	attack_range: float,
+	attacker_team: int,
+	true_sight: bool = false
+) -> UnitController:
 	var best: UnitController = null
 	var best_distance: float = INF
+	var fog: FogOfWarManager = _fog_manager()
 	for unit: UnitController in living_units():
 		if unit.team == attacker_team:
 			continue
 		var distance: float = _xz_distance(from_pos, unit.global_position)
 		if distance > attack_range:
+			continue
+		if unit.is_ethereal() and not true_sight:
+			continue
+		if fog != null and not unit.is_ethereal() and not fog.team_can_see_unit(attacker_team, unit):
+			continue
+		if fog != null and unit.is_ethereal() and true_sight and not fog.team_can_see_unit(attacker_team, unit):
 			continue
 		if distance < best_distance:
 			best_distance = distance
@@ -439,7 +451,13 @@ func _broadcast_projectile(from_pos: Vector3, to_pos: Vector3, duration: float, 
 	if not NetworkManager.has_active_peer():
 		_spawn_projectile_visual(from_pos, to_pos, duration, style)
 		return
-	rpc_spawn_projectile_vfx.rpc(from_pos, to_pos, duration, style)
+	var fog: FogOfWarManager = _fog_manager()
+	if fog == null:
+		rpc_spawn_projectile_vfx.rpc(from_pos, to_pos, duration, style)
+		return
+	fog.send_rpc_to_seeing_peers_at(from_pos, to_pos, func(peer_id: int) -> void:
+		rpc_spawn_projectile_vfx.rpc_id(peer_id, from_pos, to_pos, duration, style)
+	)
 
 
 func _spawn_projectile_visual(from_pos: Vector3, to_pos: Vector3, duration: float, style: String) -> void:
@@ -477,10 +495,22 @@ func _xz_distance(a: Vector3, b: Vector3) -> float:
 
 
 func _units_root() -> Node:
+	var node: Node = self
+	while node != null:
+		if node.get_node_or_null("Units") != null and node.get_node_or_null("Systems") != null:
+			return node.get_node_or_null("Units")
+		node = node.get_parent()
 	var world: Node = get_tree().current_scene
 	if world == null:
 		return null
 	return world.get_node_or_null("Units")
+
+
+func _fog_manager() -> FogOfWarManager:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/FogOfWarManager") as FogOfWarManager
 
 
 func _human_peer_ids() -> Array[int]:

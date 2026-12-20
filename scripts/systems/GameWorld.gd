@@ -12,6 +12,7 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var economy_manager: EconomyManager = $Systems/EconomyManager
 @onready var combat_manager: CombatManager = $Systems/CombatManager
 @onready var ability_manager: AbilityManager = $Systems/AbilityManager
+@onready var fog_manager: FogOfWarManager = $Systems/FogOfWarManager
 @onready var units_root: Node3D = $Units
 @onready var buildings_root: Node3D = $Buildings
 @onready var wards_root: Node3D = $Wards
@@ -35,6 +36,7 @@ var _ghost_root: Node3D = null
 var _ghost_mesh: MeshInstance3D = null
 var _pending_ability_slot: int = -1
 var _ability_target_mode: bool = false
+var _fog_started: bool = false
 
 
 func _ready() -> void:
@@ -52,6 +54,7 @@ func _ready() -> void:
 	combat_manager.setup(grid_manager, building_manager, economy_manager)
 	ability_manager.setup(grid_manager, building_manager, combat_manager, economy_manager, pathfinding)
 	combat_manager.bind_ability_manager(ability_manager)
+	fog_manager.setup(grid_manager, building_manager, economy_manager, combat_manager, ability_manager)
 	building_manager.action_rejected.connect(_on_building_action_rejected)
 	economy_manager.action_rejected.connect(_on_building_action_rejected)
 	ability_manager.action_rejected.connect(_on_building_action_rejected)
@@ -79,6 +82,10 @@ func _ready() -> void:
 		hud_root.connect("sun_flare_requested", _on_sun_flare_requested)
 	if hud_root.has_method("bind_ability_manager"):
 		hud_root.call("bind_ability_manager", ability_manager)
+	if hud_root.has_signal("minimap_pan_requested"):
+		hud_root.connect("minimap_pan_requested", _on_minimap_pan_requested)
+	if hud_root.has_signal("minimap_move_requested"):
+		hud_root.connect("minimap_move_requested", _on_minimap_move_requested)
 	if blood_shop.has_method("bind_economy"):
 		blood_shop.call("bind_economy", economy_manager)
 	if blood_shop.has_signal("buy_requested"):
@@ -91,6 +98,7 @@ func _ready() -> void:
 		economy_manager.begin_sandbox()
 		combat_manager.begin_match()
 		ability_manager.begin_sandbox()
+		fog_manager.begin_sandbox()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
@@ -273,6 +281,8 @@ func _on_unit_entered(node: Node) -> void:
 	if unit == null:
 		return
 	unit.bind_world(grid_manager, pathfinding)
+	if fog_manager != null:
+		fog_manager.on_unit_spawned(unit)
 	if not unit.tree_exiting.is_connected(_on_unit_exiting):
 		unit.tree_exiting.connect(_on_unit_exiting.bind(unit))
 	if multiplayer.is_server() or not NetworkManager.has_active_peer():
@@ -696,6 +706,10 @@ func _on_lobby_updated() -> void:
 
 
 func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:
+	if (state == GameManager.MatchState.HEADSTART or state == GameManager.MatchState.HUNT) and not _fog_started:
+		if fog_manager != null:
+			fog_manager.begin_match()
+			_fog_started = true
 	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
 		grid_manager.open_sanctum_gates()
 	_refresh_hud_selection()
@@ -854,6 +868,16 @@ func _on_ability_cast_requested(slot: int) -> void:
 
 func _on_ability_level_requested(slot: int) -> void:
 	_request_level_ability(slot)
+
+
+func _on_minimap_pan_requested(world_pos: Vector3) -> void:
+	if camera_rig.has_method("pan_to"):
+		camera_rig.call("pan_to", world_pos)
+
+
+func _on_minimap_move_requested(world_pos: Vector3) -> void:
+	_spawn_click_ring(world_pos, Color(0.15, 1.0, 0.2))
+	_command_selected_move(world_pos)
 
 
 func _on_sun_flare_requested() -> void:

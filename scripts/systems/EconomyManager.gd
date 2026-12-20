@@ -260,6 +260,13 @@ func clear_harvest(unit: UnitController) -> void:
 	_harvest_progress.erase(str(unit.get_instance_id()))
 
 
+func ward_records() -> Array[Dictionary]:
+	var records: Array[Dictionary] = []
+	for ward_id_variant: Variant in _wards.keys():
+		records.append((_wards[ward_id_variant] as Dictionary).duplicate(true))
+	return records
+
+
 func unit_in_shop_range(unit: UnitController) -> bool:
 	if unit == null or not unit.is_alive:
 		return false
@@ -548,11 +555,7 @@ func _spawn_ward_visual(ward_id: int, world_pos: Vector3) -> void:
 	mesh.height = 1.6
 	mesh_instance.mesh = mesh
 	mesh_instance.position = Vector3(0.0, 0.8, 0.0)
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = Color(0.72, 0.08, 0.16)
-	material.emission_enabled = true
-	material.emission = Color(0.55, 0.05, 0.1)
-	mesh_instance.material_override = material
+	FogOfWarManager.apply_fog_shader(mesh_instance, Color(0.72, 0.08, 0.16))
 	ward.add_child(mesh_instance)
 	wards_root.add_child(ward)
 

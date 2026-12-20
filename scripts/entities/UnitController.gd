@@ -3,6 +3,7 @@ extends CharacterBody3D
 
 enum MoveState { IDLE, MOVING, REPAIRING, ATTACKING_BUILDING, ATTACKING_UNIT, HARVESTING }
 enum CommandKind { NONE, MOVE, REPAIR, ATTACK_BUILDING, ATTACK_UNIT, HARVEST }
+enum AnimState { IDLE = 0, RUN = 1, ATTACK = 2, CHOP = 3, CAST = 4, DIE = 5 }
 
 const ARRIVE_DISTANCE: float = 0.18
 const SEPARATION_RADIUS_PAD: float = 0.05
@@ -63,6 +64,8 @@ var _harvest_cell: Vector2i = Vector2i(-1, -1)
 var _pending_building_action: MoveState = MoveState.IDLE
 var _attack_cd_left: float = 0.0
 var _chase_repath_left: float = 0.0
+var _anim_player: AnimationPlayer = null
+var _cast_anim_left: float = 0.0
 
 
 func _enter_tree() -> void:
@@ -196,6 +199,15 @@ func is_fog_visible() -> bool:
 	if _visual_root == null:
 		return team == GameManager.local_team
 	return _visual_root.visible
+
+
+func notify_cast() -> void:
+	_cast_anim_left = 0.55
+	anim_state = AnimState.CAST
+
+
+func animation_player() -> AnimationPlayer:
+	return _anim_player
 
 
 func apply_fog_visibility(is_visible: bool) -> void:
@@ -442,6 +454,7 @@ func _physics_process(delta: float) -> void:
 	if not multiplayer.is_server():
 		return
 	_tick_status(delta)
+	_refresh_anim_state(delta)
 	if combat_manager != null:
 		combat_manager.tick_unit_regen(self, delta)
 	if not is_alive:
@@ -526,6 +539,9 @@ func _physics_process(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if _cast_anim_left > 0.0 and _is_network_client():
+		_cast_anim_left = maxf(_cast_anim_left - delta, 0.0)
+	ArtLibrary.play_unit_animation(_anim_player, anim_state)
 	if not _is_network_client():
 		return
 	var weight: float = 1.0 - exp(-INTERP_SPEED * delta)
@@ -618,32 +634,32 @@ func _build_body() -> void:
 	_visual_root = Node3D.new()
 	_visual_root.name = "VisualRoot"
 	add_child(_visual_root)
-
-	var body_mesh: MeshInstance3D = MeshInstance3D.new()
-	var capsule_mesh: CapsuleMesh = CapsuleMesh.new()
-	capsule_mesh.radius = collision_radius
-	capsule_mesh.height = capsule.height
-	body_mesh.mesh = capsule_mesh
-	var color: Color = Color.CORNFLOWER_BLUE
-	if _stats != null:
-		color = _stats.mesh_color
-	var material: StandardMaterial3D = StandardMaterial3D.new()
-	material.albedo_color = color
-	body_mesh.material_override = material
-	_visual_root.add_child(body_mesh)
-
-	var nose: MeshInstance3D = MeshInstance3D.new()
-	var nose_mesh: BoxMesh = BoxMesh.new()
-	nose_mesh.size = Vector3(0.18, 0.18, 0.55)
-	nose.mesh = nose_mesh
-	nose.position = Vector3(0.0, 0.25, -collision_radius - 0.15)
-	var nose_material: StandardMaterial3D = StandardMaterial3D.new()
-	nose_material.albedo_color = Color(0.95, 0.85, 0.25)
-	nose.material_override = nose_material
-	_visual_root.add_child(nose)
+	_anim_player = ArtLibrary.attach_unit_visual(_visual_root, role_id, team, collision_radius)
 
 	global_position.y = collision_radius + 0.7
 	_apply_spawn_fog_visibility()
+	_refresh_anim_state(0.0)
+	ArtLibrary.play_unit_animation(_anim_player, anim_state)
+
+
+func _refresh_anim_state(delta: float) -> void:
+	if _cast_anim_left > 0.0:
+		_cast_anim_left = maxf(_cast_anim_left - delta, 0.0)
+	if not is_alive:
+		anim_state = AnimState.DIE
+		return
+	if _cast_anim_left > 0.0:
+		anim_state = AnimState.CAST
+		return
+	match move_state:
+		MoveState.MOVING:
+			anim_state = AnimState.RUN
+		MoveState.ATTACKING_BUILDING, MoveState.ATTACKING_UNIT:
+			anim_state = AnimState.ATTACK
+		MoveState.HARVESTING, MoveState.REPAIRING:
+			anim_state = AnimState.CHOP
+		_:
+			anim_state = AnimState.IDLE
 
 
 func _apply_spawn_fog_visibility() -> void:

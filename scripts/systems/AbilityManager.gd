@@ -349,6 +349,7 @@ func _server_cast_ability(peer_id: int, unit_id: int, slot: int, target_pos: Vec
 	if not _execute_ability(unit, ability, rank, target_pos, target_id):
 		_reject(peer_id, "Ability failed")
 		return
+	unit.notify_cast()
 	_start_cooldown(unit, slot, ability, rank)
 	_sync_owner_state(peer_id, unit)
 
@@ -1090,6 +1091,7 @@ func _spawn_ability_visual(style: String, from_pos: Vector3, to_pos: Vector3, ra
 	var vfx_root: Node3D = world.get_node_or_null("VFX") as Node3D
 	if vfx_root == null:
 		return
+	AudioDirector.play_world(AudioDirector.SFX_ABILITY_CAST, from_pos)
 	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
 	var material: StandardMaterial3D = StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

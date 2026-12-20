@@ -262,7 +262,7 @@ func _spawn_ground(map_root: Node3D) -> void:
 	mesh.size = Vector3(192.0, 0.2, 192.0)
 	mesh_instance.mesh = mesh
 	mesh_instance.position = Vector3(96.0, -0.1, 96.0)
-	mesh_instance.material_override = _material(Color(0.36, 0.48, 0.28))
+	mesh_instance.material_override = _material(Color(0.28, 0.40, 0.22))
 	body.add_child(mesh_instance)
 	map_root.add_child(body)
 
@@ -307,25 +307,7 @@ func _spawn_tree(parent: Node3D, cell: Vector2i) -> void:
 	shape.position = Vector3(0.0, 1.2, 0.0)
 	body.add_child(shape)
 
-	var trunk: MeshInstance3D = MeshInstance3D.new()
-	var trunk_mesh: CylinderMesh = CylinderMesh.new()
-	trunk_mesh.top_radius = 0.22
-	trunk_mesh.bottom_radius = 0.28
-	trunk_mesh.height = 1.3
-	trunk.mesh = trunk_mesh
-	trunk.position = Vector3(0.0, 0.65, 0.0)
-	trunk.material_override = _material(Color(0.36, 0.22, 0.12))
-	body.add_child(trunk)
-
-	var crown: MeshInstance3D = MeshInstance3D.new()
-	var crown_mesh: CylinderMesh = CylinderMesh.new()
-	crown_mesh.top_radius = 0.05
-	crown_mesh.bottom_radius = 0.85
-	crown_mesh.height = 1.8
-	crown.mesh = crown_mesh
-	crown.position = Vector3(0.0, 1.9, 0.0)
-	crown.material_override = _material(Color(0.16, 0.42, 0.18))
-	body.add_child(crown)
+	ArtLibrary.attach_tree_visual(body, cell)
 	parent.add_child(body)
 
 
@@ -342,15 +324,7 @@ func _spawn_altar(map_root: Node3D) -> void:
 	shape.shape = cylinder
 	shape.position = Vector3(0.0, 0.6, 0.0)
 	altar.add_child(shape)
-	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
-	var mesh: CylinderMesh = CylinderMesh.new()
-	mesh.top_radius = 0.7
-	mesh.bottom_radius = 0.9
-	mesh.height = 1.2
-	mesh_instance.mesh = mesh
-	mesh_instance.position = Vector3(0.0, 0.6, 0.0)
-	mesh_instance.material_override = _material(Color(0.55, 0.08, 0.1))
-	altar.add_child(mesh_instance)
+	ArtLibrary.attach_sanctum_visual(altar)
 	map_root.add_child(altar)
 
 
@@ -372,12 +346,21 @@ func _spawn_box_body(
 	box.size = size
 	shape.shape = box
 	body.add_child(shape)
-	var mesh_instance: MeshInstance3D = MeshInstance3D.new()
-	var mesh: BoxMesh = BoxMesh.new()
-	mesh.size = size
-	mesh_instance.mesh = mesh
-	mesh_instance.material_override = _material(color)
-	body.add_child(mesh_instance)
+	if node_name.begins_with("Cliff_"):
+		var cell: Vector2i = Vector2i(
+			int(node_name.get_slice("_", 1)),
+			int(node_name.get_slice("_", 2))
+		)
+		ArtLibrary.attach_cliff_visual(body, cell, size)
+	elif node_name.begins_with("Gate_"):
+		ArtLibrary.attach_gate_visual(body, size)
+	else:
+		var mesh_instance: MeshInstance3D = MeshInstance3D.new()
+		var mesh: BoxMesh = BoxMesh.new()
+		mesh.size = size
+		mesh_instance.mesh = mesh
+		mesh_instance.material_override = _material(color)
+		body.add_child(mesh_instance)
 	parent.add_child(body)
 
 

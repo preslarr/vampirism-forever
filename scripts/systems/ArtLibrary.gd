@@ -134,6 +134,39 @@ static func attach_cliff_visual(parent: Node3D, cell: Vector2i, size: Vector3) -
 	FogOfWarManager.apply_fog_to_tree(visual, Color(0.32, 0.27, 0.24))
 
 
+static func attach_cliff_terrace(parent: Node3D, cell: Vector2i, size: Vector3) -> void:
+	var terrace: MeshInstance3D = MeshInstance3D.new()
+	terrace.name = "CliffTerrace"
+	var cap: BoxMesh = BoxMesh.new()
+	cap.size = Vector3(size.x * 0.72, 0.38, size.z * 0.72)
+	terrace.mesh = cap
+	terrace.position = Vector3(0.08, size.y * 0.5 + 0.12, -0.06)
+	terrace.rotation_degrees.y = float((cell.x * 13 + cell.y * 7) % 25)
+	FogOfWarManager.apply_fog_shader(terrace, Color(0.40, 0.35, 0.30))
+	parent.add_child(terrace)
+
+	if (cell.x * 17 + cell.y * 9) % 11 == 0:
+		var overlook: MeshInstance3D = MeshInstance3D.new()
+		overlook.name = "CliffOverlook"
+		var rock: BoxMesh = BoxMesh.new()
+		rock.size = Vector3(0.85, 0.95, 0.7)
+		overlook.mesh = rock
+		overlook.position = Vector3(-0.28, size.y * 0.5 + 0.62, 0.18)
+		FogOfWarManager.apply_fog_shader(overlook, Color(0.36, 0.31, 0.27))
+		parent.add_child(overlook)
+
+
+static func attach_sanctum_buttress(parent: Node3D, size: Vector3) -> void:
+	var buttress: MeshInstance3D = MeshInstance3D.new()
+	buttress.name = "SanctumButtress"
+	var mesh: BoxMesh = BoxMesh.new()
+	mesh.size = Vector3(size.x * 0.42, size.y * 0.55, size.z * 0.42)
+	buttress.mesh = mesh
+	buttress.position = Vector3(0.0, size.y * 0.18, 0.0)
+	FogOfWarManager.apply_fog_shader(buttress, Color(0.30, 0.12, 0.14))
+	parent.add_child(buttress)
+
+
 static func attach_gate_visual(parent: Node3D, size: Vector3) -> void:
 	var visual: Node3D = _instantiate_model(GATE_MODEL)
 	if visual == null:

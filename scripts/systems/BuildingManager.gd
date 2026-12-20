@@ -74,6 +74,8 @@ func send_snapshot_to(peer_id: int) -> void:
 		return
 	if not NetworkManager.has_active_peer():
 		return
+	if not GameManager.can_rpc_to_peer(peer_id):
+		return
 	for building_id: Variant in _buildings.keys():
 		var record: Dictionary = _buildings[building_id]
 		rpc_building_spawned.rpc_id(
@@ -242,6 +244,38 @@ func request_recruit_slayer(guild_id: int) -> void:
 		rpc_request_recruit_slayer.rpc_id(1, guild_id)
 	else:
 		_server_recruit_slayer(1, guild_id)
+
+
+func server_place_for(peer_id: int, data_id: String, origin_cell: Vector2i) -> bool:
+	if not _is_authority():
+		return false
+	var check: Dictionary = evaluate_placement(data_id, origin_cell, peer_id)
+	if not bool(check.get("ok", false)):
+		return false
+	_server_place(peer_id, data_id, origin_cell)
+	return true
+
+
+func server_upgrade_for(peer_id: int, building_id: int) -> bool:
+	if not _is_authority():
+		return false
+	var record: Dictionary = _record_or_empty(building_id)
+	if record.is_empty():
+		return false
+	if int(record.get("owner_peer_id", 0)) != peer_id:
+		return false
+	if bool(record.get("constructing", false)) or bool(record.get("upgrading", false)):
+		return false
+	var data: BuildingData = GameDatabase.get_building(str(record.get("data_id", "")))
+	if data == null or data.upgrade_to_id.is_empty():
+		return false
+	var next_data: BuildingData = GameDatabase.get_building(data.upgrade_to_id)
+	if next_data == null:
+		return false
+	if not _has_resources(peer_id, next_data.lumber_cost, next_data.gold_cost):
+		return false
+	_server_upgrade(peer_id, building_id)
+	return true
 
 
 func server_ability_heal(building_id: int, amount: float) -> void:
@@ -911,6 +945,8 @@ func _gold_of(peer_id: int) -> int:
 func _reject(peer_id: int, reason: String) -> void:
 	if not NetworkManager.has_active_peer():
 		action_rejected.emit(reason)
+		return
+	if not GameManager.can_rpc_to_peer(peer_id):
 		return
 	rpc_action_rejected.rpc_id(peer_id, reason)
 

@@ -13,6 +13,7 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var combat_manager: CombatManager = $Systems/CombatManager
 @onready var ability_manager: AbilityManager = $Systems/AbilityManager
 @onready var fog_manager: FogOfWarManager = $Systems/FogOfWarManager
+@onready var bot_manager: BotManager = $Systems/BotManager
 @onready var units_root: Node3D = $Units
 @onready var buildings_root: Node3D = $Buildings
 @onready var wards_root: Node3D = $Wards
@@ -55,6 +56,15 @@ func _ready() -> void:
 	ability_manager.setup(grid_manager, building_manager, combat_manager, economy_manager, pathfinding)
 	combat_manager.bind_ability_manager(ability_manager)
 	fog_manager.setup(grid_manager, building_manager, economy_manager, combat_manager, ability_manager)
+	bot_manager.setup(
+		grid_manager,
+		pathfinding,
+		building_manager,
+		economy_manager,
+		combat_manager,
+		ability_manager,
+		fog_manager
+	)
 	building_manager.action_rejected.connect(_on_building_action_rejected)
 	economy_manager.action_rejected.connect(_on_building_action_rejected)
 	ability_manager.action_rejected.connect(_on_building_action_rejected)
@@ -99,6 +109,7 @@ func _ready() -> void:
 		combat_manager.begin_match()
 		ability_manager.begin_sandbox()
 		fog_manager.begin_sandbox()
+		bot_manager.begin_match()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
@@ -711,6 +722,8 @@ func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> vo
 		if fog_manager != null:
 			fog_manager.begin_match()
 			_fog_started = true
+		if bot_manager != null:
+			bot_manager.begin_match()
 	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
 		grid_manager.open_sanctum_gates()
 	_refresh_hud_selection()

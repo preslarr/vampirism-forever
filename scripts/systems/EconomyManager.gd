@@ -125,6 +125,8 @@ func send_snapshot_to(peer_id: int) -> void:
 		return
 	if not NetworkManager.has_active_peer():
 		return
+	if not GameManager.can_rpc_to_peer(peer_id):
+		return
 	if _player_lumber.has(peer_id):
 		rpc_owner_resources_changed.rpc_id(peer_id, int(_player_lumber[peer_id]), int(_player_gold[peer_id]))
 	_sync_shop_state(peer_id)
@@ -200,6 +202,12 @@ func request_buy_shop_item(upgrade_id: String) -> void:
 		rpc_request_buy_shop_item.rpc_id(1, upgrade_id)
 	else:
 		_server_buy_shop_item(1, upgrade_id)
+
+
+func server_buy_shop_for(peer_id: int, upgrade_id: String) -> void:
+	if not _is_authority():
+		return
+	_server_buy_shop_item(peer_id, upgrade_id)
 
 
 func request_buy_slayer_upgrade(upgrade_id: String) -> void:
@@ -721,6 +729,8 @@ func _sync_slayer_state(peer_id: int) -> void:
 		local_slayer_ranks = ranks
 		shop_state_changed.emit()
 		return
+	if not GameManager.can_rpc_to_peer(peer_id):
+		return
 	rpc_owner_slayer_state_changed.rpc_id(peer_id, ranks)
 
 
@@ -762,6 +772,8 @@ func _sync_resources(peer_id: int) -> void:
 		GameManager.local_gold = gold
 		resources_changed.emit(lumber, gold)
 		return
+	if not GameManager.can_rpc_to_peer(peer_id):
+		return
 	rpc_owner_resources_changed.rpc_id(peer_id, lumber, gold)
 
 
@@ -774,12 +786,16 @@ func _sync_shop_state(peer_id: int) -> void:
 		local_shop_cooldowns = cooldowns
 		shop_state_changed.emit()
 		return
+	if not GameManager.can_rpc_to_peer(peer_id):
+		return
 	rpc_owner_shop_state_changed.rpc_id(peer_id, ranks, cooldowns)
 
 
 func _reject(peer_id: int, reason: String) -> void:
 	if not NetworkManager.has_active_peer():
 		action_rejected.emit(reason)
+		return
+	if not GameManager.can_rpc_to_peer(peer_id):
 		return
 	rpc_action_rejected.rpc_id(peer_id, reason)
 

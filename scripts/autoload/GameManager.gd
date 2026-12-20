@@ -38,6 +38,7 @@ const VAMPIRE_START_GOLD: int = 0
 const FAMILIAR_START_LUMBER: int = 0
 const FAMILIAR_START_GOLD: int = 25
 const FAMILIAR_SPAWN_INVULN_SEC: float = 2.0
+const MAX_ROSTER_SIZE: int = 8
 const SANCTUM_CENTER: Vector2i = Vector2i(48, 48)
 const HUMAN_SPAWN_PADS: Array[Vector2i] = [
 	Vector2i(48, 34),
@@ -140,6 +141,30 @@ func is_local_host() -> bool:
 	return NetworkManager.is_hosting and multiplayer.is_server()
 
 
+func is_bot(peer_id: int) -> bool:
+	if players.has(peer_id):
+		return bool((players[peer_id] as Dictionary).get("is_bot", false))
+	return peer_id < 0
+
+
+func can_rpc_to_peer(peer_id: int) -> bool:
+	return peer_id >= 1 and not is_bot(peer_id)
+
+
+func roster_size() -> int:
+	return players.size()
+
+
+func bot_ids() -> Array[int]:
+	var ids: Array[int] = []
+	for key: Variant in players.keys():
+		var peer_id: int = int(key)
+		if is_bot(peer_id):
+			ids.append(peer_id)
+	ids.sort()
+	return ids
+
+
 func start_match() -> void:
 	if not multiplayer.is_server():
 		return
@@ -203,7 +228,7 @@ func on_unit_killed(victim: UnitController, killer_peer_id: int) -> void:
 	victim.command_stop()
 	_freeze_survival(victim.owner_peer_id)
 	_ensure_score_row(killer_peer_id)
-	if killer_peer_id > 0:
+	if killer_peer_id != 0:
 		var killer_row: Dictionary = scoreboard[killer_peer_id]
 		killer_row["kills"] = int(killer_row.get("kills", 0)) + 1
 		scoreboard[killer_peer_id] = killer_row
@@ -216,7 +241,7 @@ func on_unit_killed(victim: UnitController, killer_peer_id: int) -> void:
 	if victim.role_id == "human":
 		if combat != null:
 			combat.award_vampire_kill_rewards(victim, killer_unit, killer_peer_id)
-		if killer_peer_id > 0:
+		if killer_peer_id != 0:
 			var conversion_row: Dictionary = scoreboard[killer_peer_id]
 			conversion_row["conversions"] = int(conversion_row.get("conversions", 0)) + 1
 			scoreboard[killer_peer_id] = conversion_row
@@ -284,6 +309,42 @@ func rpc_request_team_change(team: int) -> void:
 	var entry: Dictionary = players[sender_id]
 	entry["preference"] = team
 	players[sender_id] = entry
+	_broadcast_lobby()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_add_bot(preference: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != 1:
+		return
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if preference != TeamPreference.HUMAN and preference != TeamPreference.VAMPIRE:
+		return
+	if players.size() >= MAX_ROSTER_SIZE:
+		return
+	_add_bot(preference)
+	_broadcast_lobby()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_remove_bot(bot_id: int) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if sender_id != 1:
+		return
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if not is_bot(bot_id) or not players.has(bot_id):
+		return
+	players.erase(bot_id)
 	_broadcast_lobby()
 
 
@@ -442,7 +503,30 @@ func _add_player(peer_id: int, player_name: String) -> void:
 		"name": _sanitize_name(player_name),
 		"preference": TeamPreference.AUTO,
 		"team": -1,
+		"is_bot": false,
 	}
+
+
+func _add_bot(preference: int) -> void:
+	var bot_id: int = _allocate_bot_id()
+	var bot_index: int = absi(bot_id)
+	var bot_name: String = "Human Bot %d" % bot_index
+	if preference == TeamPreference.VAMPIRE:
+		bot_name = "Vampire Bot %d" % bot_index
+	players[bot_id] = {
+		"peer_id": bot_id,
+		"name": _sanitize_name(bot_name),
+		"preference": preference,
+		"team": -1,
+		"is_bot": true,
+	}
+
+
+func _allocate_bot_id() -> int:
+	var candidate: int = -1
+	while players.has(candidate):
+		candidate -= 1
+	return candidate
 
 
 func _sanitize_name(player_name: String) -> String:
@@ -469,6 +553,7 @@ func _normalize_players(raw: Variant) -> Dictionary:
 		entry["name"] = _sanitize_name(str(entry.get("name", "Player")))
 		entry["preference"] = int(entry.get("preference", TeamPreference.AUTO))
 		entry["team"] = int(entry.get("team", -1))
+		entry["is_bot"] = bool(entry.get("is_bot", peer_id < 0))
 		normalized[peer_id] = entry
 	return normalized
 
@@ -496,6 +581,12 @@ func _assign_teams() -> void:
 	for peer_id: int in ids:
 		var entry: Dictionary = players[peer_id]
 		var preference: int = int(entry.get("preference", TeamPreference.AUTO))
+		if bool(entry.get("is_bot", false)):
+			if preference == TeamPreference.VAMPIRE:
+				vampire_ids.append(peer_id)
+			else:
+				human_ids.append(peer_id)
+			continue
 		if preference == TeamPreference.VAMPIRE:
 			vampire_ids.append(peer_id)
 		elif preference == TeamPreference.HUMAN:
@@ -509,7 +600,11 @@ func _assign_teams() -> void:
 		if not auto_ids.is_empty():
 			vampire_ids.append(auto_ids.pop_back())
 		else:
-			vampire_ids.append(human_ids.pop_back())
+			var promoted: int = human_ids.pop_back()
+			if is_bot(promoted):
+				human_ids.insert(0, promoted)
+				break
+			vampire_ids.append(promoted)
 
 	for peer_id: int in ids:
 		var entry: Dictionary = players[peer_id]
@@ -549,6 +644,7 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_begin_combat_match()
 	_begin_ability_match()
 	_begin_fog_match()
+	_begin_bot_match()
 	if not _spawn_match_units():
 		return
 	_spawned_match_units = true
@@ -853,6 +949,15 @@ func _begin_fog_match() -> void:
 		fog_manager.begin_match()
 
 
+func _begin_bot_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var bot_manager: BotManager = world.get_node_or_null("Systems/BotManager") as BotManager
+	if bot_manager != null:
+		bot_manager.begin_match()
+
+
 func _send_building_snapshot(peer_id: int) -> void:
 	var world: Node = get_tree().current_scene
 	if world == null:
@@ -970,7 +1075,7 @@ func _spawn_familiar(peer_id: int, snapshot: Dictionary, invuln_sec: float) -> v
 	if spawner == null or grid == null:
 		return
 	var cells: Array[Vector2i] = _sanctum_spawn_cells(grid)
-	var cell: Vector2i = cells[peer_id % cells.size()]
+	var cell: Vector2i = cells[absi(peer_id) % cells.size()]
 	_spawn_unit(spawner, peer_id, "familiar", grid.cell_to_world(cell), invuln_sec, snapshot)
 
 
@@ -1058,7 +1163,7 @@ func _refresh_scoreboard_teams() -> void:
 
 
 func _ensure_score_row(peer_id: int) -> void:
-	if peer_id <= 0:
+	if peer_id == 0:
 		return
 	if scoreboard.has(peer_id):
 		return

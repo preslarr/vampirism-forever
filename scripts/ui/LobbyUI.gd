@@ -7,6 +7,11 @@ var _auto_button: Button = null
 var _headstart_option: OptionButton = null
 var _start_button: Button = null
 var _status_label: Label = null
+var _bot_row: HBoxContainer = null
+var _add_human_bot_button: Button = null
+var _add_vampire_bot_button: Button = null
+var _remove_bot_button: Button = null
+var _roster_ids: Array[int] = []
 
 
 func _ready() -> void:
@@ -46,6 +51,18 @@ func _build_ui() -> void:
 	_player_list.custom_minimum_size = Vector2(0.0, 220.0)
 	_player_list.mouse_filter = Control.MOUSE_FILTER_STOP
 	root.add_child(_player_list)
+
+	_bot_row = HBoxContainer.new()
+	_bot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bot_row.add_theme_constant_override("separation", 8)
+	root.add_child(_bot_row)
+
+	_add_human_bot_button = _make_action_button("+ Human Bot", _on_add_human_bot_pressed)
+	_add_vampire_bot_button = _make_action_button("+ Vampire Bot", _on_add_vampire_bot_pressed)
+	_remove_bot_button = _make_action_button("Remove Bot", _on_remove_bot_pressed)
+	_bot_row.add_child(_add_human_bot_button)
+	_bot_row.add_child(_add_vampire_bot_button)
+	_bot_row.add_child(_remove_bot_button)
 
 	var team_label: Label = Label.new()
 	team_label.text = "Team"
@@ -100,17 +117,42 @@ func _make_team_button(label: String, preference: int) -> Button:
 	return button
 
 
+func _make_action_button(label: String, handler: Callable) -> Button:
+	var button: Button = Button.new()
+	button.text = label
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.pressed.connect(handler)
+	return button
+
+
 func _refresh() -> void:
 	_player_list.clear()
+	_roster_ids.clear()
 	var ids: Array[int] = []
 	for key: Variant in GameManager.players.keys():
 		ids.append(int(key))
 	ids.sort()
+	var human_count: int = 0
+	var bot_count: int = 0
 	for peer_id: int in ids:
 		var entry: Dictionary = GameManager.players[peer_id]
+		var is_bot: bool = bool(entry.get("is_bot", false))
+		if is_bot:
+			bot_count += 1
+		else:
+			human_count += 1
 		var host_mark: String = " (Host)" if peer_id == 1 else ""
-		var line: String = "%s%s — %s" % [str(entry.get("name", "Player")), host_mark, _preference_label(int(entry.get("preference", GameManager.TeamPreference.AUTO)))]
+		var bot_mark: String = " [BOT]" if is_bot else ""
+		var team_badge: String = _team_badge(entry)
+		var line: String = "%s%s%s — %s — %s" % [
+			str(entry.get("name", "Player")),
+			host_mark,
+			bot_mark,
+			team_badge,
+			_preference_label(int(entry.get("preference", GameManager.TeamPreference.AUTO))),
+		]
 		_player_list.add_item(line)
+		_roster_ids.append(peer_id)
 
 	var local_id: int = multiplayer.get_unique_id()
 	var local_preference: int = GameManager.TeamPreference.AUTO
@@ -122,11 +164,21 @@ func _refresh() -> void:
 	_auto_button.button_pressed = local_preference == GameManager.TeamPreference.AUTO
 
 	var host: bool = GameManager.is_local_host()
+	var roster_full: bool = ids.size() >= GameManager.MAX_ROSTER_SIZE
 	_start_button.visible = host
 	_start_button.disabled = GameManager.lobby_locked or GameManager.players.is_empty()
 	_headstart_option.disabled = not host or GameManager.lobby_locked
+	_bot_row.visible = host
+	_add_human_bot_button.disabled = not host or GameManager.lobby_locked or roster_full
+	_add_vampire_bot_button.disabled = not host or GameManager.lobby_locked or roster_full
+	_remove_bot_button.disabled = not host or GameManager.lobby_locked or bot_count <= 0
 	_select_headstart(GameManager.headstart_seconds)
-	_status_label.text = "Players: %d" % ids.size()
+	_status_label.text = "Players: %d  Bots: %d  Roster: %d/%d" % [
+		human_count,
+		bot_count,
+		ids.size(),
+		GameManager.MAX_ROSTER_SIZE,
+	]
 
 
 func _select_headstart(seconds: int) -> void:
@@ -144,6 +196,20 @@ func _preference_label(preference: int) -> String:
 	return "Auto"
 
 
+func _team_badge(entry: Dictionary) -> String:
+	var team: int = int(entry.get("team", -1))
+	if team == GameManager.Team.HUMAN:
+		return "[Human]"
+	if team == GameManager.Team.VAMPIRE:
+		return "[Vampire]"
+	var preference: int = int(entry.get("preference", GameManager.TeamPreference.AUTO))
+	if preference == GameManager.TeamPreference.HUMAN:
+		return "[Human]"
+	if preference == GameManager.TeamPreference.VAMPIRE:
+		return "[Vampire]"
+	return "[Auto]"
+
+
 func _on_team_pressed(preference: int) -> void:
 	_request_team(preference)
 
@@ -157,6 +223,49 @@ func _on_headstart_selected(index: int) -> void:
 		return
 	var seconds: int = _headstart_option.get_item_id(index)
 	GameManager.rpc_request_headstart_change.rpc_id(1, seconds)
+
+
+func _on_add_human_bot_pressed() -> void:
+	if not GameManager.is_local_host():
+		return
+	GameManager.rpc_request_add_bot.rpc_id(1, GameManager.TeamPreference.HUMAN)
+
+
+func _on_add_vampire_bot_pressed() -> void:
+	if not GameManager.is_local_host():
+		return
+	GameManager.rpc_request_add_bot.rpc_id(1, GameManager.TeamPreference.VAMPIRE)
+
+
+func _on_remove_bot_pressed() -> void:
+	if not GameManager.is_local_host():
+		return
+	var bot_id: int = _selected_bot_id()
+	if bot_id == 0:
+		bot_id = _last_bot_id()
+	if bot_id == 0:
+		return
+	GameManager.rpc_request_remove_bot.rpc_id(1, bot_id)
+
+
+func _selected_bot_id() -> int:
+	var selected: PackedInt32Array = _player_list.get_selected_items()
+	if selected.is_empty():
+		return 0
+	var index: int = int(selected[0])
+	if index < 0 or index >= _roster_ids.size():
+		return 0
+	var peer_id: int = _roster_ids[index]
+	if GameManager.is_bot(peer_id):
+		return peer_id
+	return 0
+
+
+func _last_bot_id() -> int:
+	var ids: Array[int] = GameManager.bot_ids()
+	if ids.is_empty():
+		return 0
+	return ids[0]
 
 
 func _on_start_pressed() -> void:

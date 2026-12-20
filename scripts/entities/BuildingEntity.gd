@@ -24,7 +24,10 @@ var invested_lumber: int = 0
 var invested_gold: int = 0
 
 var _mesh_instance: MeshInstance3D = null
+var _visual_root: Node3D = null
+var _visual_data_id: String = ""
 var _collision_shape: CollisionShape3D = null
+var _announced_spawn: bool = false
 var _hp_bar_root: Node3D = null
 var _hp_fill: MeshInstance3D = null
 var _progress_root: Node3D = null
@@ -38,7 +41,10 @@ func _ready() -> void:
 	collision_layer = 8
 	collision_mask = 0
 	_ensure_visuals()
-	refresh_visuals()
+	if building_id > 0:
+		refresh_visuals()
+	if not tree_exiting.is_connected(_on_building_exiting):
+		tree_exiting.connect(_on_building_exiting)
 	if _combat_manager == null:
 		var world: Node = get_tree().current_scene
 		if world != null:
@@ -73,6 +79,9 @@ func configure(record: Dictionary) -> void:
 	_ensure_visuals()
 	_place_on_grid()
 	refresh_visuals()
+	if not _announced_spawn:
+		_announced_spawn = true
+		AudioDirector.play_world(AudioDirector.SFX_BUILDING_PLACE, footprint_center())
 
 
 func apply_hp(next_hp: float, next_max_hp: float, next_construction_left: float, next_upgrade_left: float) -> void:
@@ -97,6 +106,7 @@ func apply_upgrade(next_data_id: String, next_hp: float, next_max_hp: float) -> 
 	if _data != null:
 		footprint = _data.footprint
 	refresh_visuals()
+	AudioDirector.play_world(AudioDirector.SFX_BUILDING_UPGRADE, footprint_center())
 
 
 func set_upgrade_started(next_upgrade_total: float) -> void:
@@ -162,13 +172,15 @@ func refresh_visuals() -> void:
 		color = _data.color
 		footprint = _data.footprint
 	var size: Vector3 = Vector3(float(footprint.x) * 1.9, height, float(footprint.y) * 1.9)
-	var box: BoxMesh = _mesh_instance.mesh as BoxMesh
-	if box == null:
-		box = BoxMesh.new()
-		_mesh_instance.mesh = box
-	box.size = size
-	_mesh_instance.position = Vector3(0.0, height * 0.5, 0.0)
-	FogOfWarManager.apply_fog_shader(_mesh_instance, color)
+	if _visual_root != null and _visual_data_id != data_id:
+		ArtLibrary.attach_building_visual(_visual_root, data_id, footprint, height, color)
+		_visual_data_id = data_id
+	if _visual_root == null:
+		return
+	if constructing:
+		_visual_root.scale = Vector3(1.0, 0.55, 1.0)
+	else:
+		_visual_root.scale = Vector3.ONE
 
 	var shape: BoxShape3D = _collision_shape.shape as BoxShape3D
 	if shape == null:
@@ -249,8 +261,12 @@ func _ensure_visuals() -> void:
 	_collision_shape.name = "CollisionShape3D"
 	add_child(_collision_shape)
 
+	_visual_root = Node3D.new()
+	_visual_root.name = "VisualRoot"
+	add_child(_visual_root)
 	_mesh_instance = MeshInstance3D.new()
 	_mesh_instance.name = "Mesh"
+	_mesh_instance.visible = false
 	add_child(_mesh_instance)
 
 	_hp_bar_root = _make_bar("HpBar", Color(0.15, 0.15, 0.16), Color(0.25, 0.82, 0.32), HP_BAR_WIDTH)
@@ -280,6 +296,11 @@ func _make_bar(bar_name: String, back_color: Color, fill_color: Color, width: fl
 	fill.material_override = _bar_material(fill_color)
 	root.add_child(fill)
 	return root
+
+
+func _on_building_exiting() -> void:
+	if _announced_spawn:
+		AudioDirector.play_world(AudioDirector.SFX_BUILDING_DESTROY, footprint_center())
 
 
 func _bar_material(color: Color) -> StandardMaterial3D:

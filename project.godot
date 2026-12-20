@@ -20,6 +20,7 @@ config/icon="res://icon.svg"
 GameDatabase="*res://scripts/autoload/GameDatabase.gd"
 NetworkManager="*res://scripts/autoload/NetworkManager.gd"
 GameManager="*res://scripts/autoload/GameManager.gd"
+AudioDirector="*res://scripts/autoload/AudioDirector.gd"
 
 [display]
 

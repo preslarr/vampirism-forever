@@ -118,7 +118,63 @@ static func make_fog_material(base_color: Color) -> ShaderMaterial:
 static func apply_fog_shader(mesh_instance: MeshInstance3D, base_color: Color) -> void:
 	if mesh_instance == null:
 		return
-	mesh_instance.material_override = make_fog_material(base_color)
+	if mesh_instance.mesh == null:
+		mesh_instance.material_override = _fog_material_from_source(mesh_instance.material_override, base_color)
+		return
+	var sources: Array[Material] = []
+	for surface_idx: int in range(mesh_instance.mesh.get_surface_count()):
+		sources.append(mesh_instance.get_active_material(surface_idx))
+	mesh_instance.material_override = null
+	for surface_idx: int in range(sources.size()):
+		mesh_instance.set_surface_override_material(
+			surface_idx,
+			_fog_material_from_source(sources[surface_idx], base_color)
+		)
+
+
+static func apply_fog_to_tree(root: Node, fallback_color: Color) -> void:
+	if root == null:
+		return
+	var mesh_instance: MeshInstance3D = root as MeshInstance3D
+	if mesh_instance != null:
+		apply_fog_shader(mesh_instance, fallback_color)
+	for child: Node in root.get_children():
+		apply_fog_to_tree(child, fallback_color)
+
+
+static func mesh_uses_fog_shader(mesh_instance: MeshInstance3D) -> bool:
+	if mesh_instance == null:
+		return false
+	var override_material: ShaderMaterial = mesh_instance.material_override as ShaderMaterial
+	if override_material != null and override_material.shader != null:
+		if override_material.shader.resource_path == WORLD_FOG_SHADER_PATH:
+			return true
+	if mesh_instance.mesh == null:
+		return override_material != null
+	for surface_idx: int in range(mesh_instance.mesh.get_surface_count()):
+		var surface_material: ShaderMaterial = mesh_instance.get_surface_override_material(surface_idx) as ShaderMaterial
+		if surface_material == null or surface_material.shader == null:
+			return false
+		if surface_material.shader.resource_path != WORLD_FOG_SHADER_PATH:
+			return false
+	return mesh_instance.mesh.get_surface_count() > 0 or override_material != null
+
+
+static func _fog_material_from_source(source: Material, fallback_color: Color) -> ShaderMaterial:
+	var material: ShaderMaterial = make_fog_material(fallback_color)
+	var base_material: BaseMaterial3D = source as BaseMaterial3D
+	if base_material == null:
+		return material
+	var tint: Color = fallback_color
+	if fallback_color.is_equal_approx(Color.WHITE):
+		tint = base_material.albedo_color
+	else:
+		tint = fallback_color
+	material.set_shader_parameter("base_color", tint)
+	if base_material.albedo_texture != null:
+		material.set_shader_parameter("albedo_tex", base_material.albedo_texture)
+		material.set_shader_parameter("base_color", base_material.albedo_color)
+	return material
 
 
 func fog_texture() -> ImageTexture:

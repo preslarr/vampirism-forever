@@ -107,6 +107,7 @@ func apply_unit_attack(attacker: UnitController, target: UnitController) -> void
 		_queue_unit_projectile(attacker, target, raw)
 		return
 	apply_unit_damage(target, raw, attacker.owner_peer_id, attacker.unit_id, true, 0.0, 0.0)
+	AudioDirector.broadcast_world(AudioDirector.SFX_MELEE_HIT, target.global_position)
 	if attacker.lifesteal_percent > 0.0:
 		var healed: float = mitigate(raw, target.armor) * attacker.lifesteal_percent
 		attacker.hp = minf(attacker.max_hp, attacker.hp + healed)
@@ -131,6 +132,7 @@ func apply_building_attack(attacker: UnitController, building_id: int) -> void:
 		_queue_building_projectile(attacker, building, raw)
 		return
 	_resolve_building_hit(attacker.owner_peer_id, attacker.unit_id, building_id, raw, true)
+	AudioDirector.broadcast_world(AudioDirector.SFX_MELEE_HIT, building.footprint_center())
 	if siphon_bonus > 0.0 and attacker.is_alive:
 		attacker.hp = minf(attacker.max_hp, attacker.hp + siphon_bonus * 0.5)
 
@@ -481,6 +483,10 @@ func _spawn_projectile_visual(from_pos: Vector3, to_pos: Vector3, duration: floa
 	bolt.material_override = material
 	bolt.position = from_pos
 	vfx_root.add_child(bolt)
+	if style == "tower":
+		AudioDirector.play_world(AudioDirector.SFX_TOWER_SHOT, from_pos)
+	else:
+		AudioDirector.play_world(AudioDirector.SFX_MELEE_HIT, from_pos)
 	var tween: Tween = create_tween()
 	tween.tween_property(bolt, "position", to_pos, maxf(duration, 0.05))
 	tween.tween_callback(bolt.queue_free)

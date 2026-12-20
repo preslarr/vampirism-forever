@@ -519,6 +519,7 @@ func _on_shop_buy_requested(upgrade_id: String) -> void:
 
 
 func _on_harvest_popup(world_pos: Vector3, amount: int) -> void:
+	AudioDirector.play_world(AudioDirector.SFX_WOOD_CHOP, world_pos)
 	var label: Label3D = Label3D.new()
 	label.text = "+%d" % amount
 	label.font_size = 96

@@ -7,6 +7,8 @@ signal slayer_upgrade_requested(upgrade_id: String)
 signal ability_cast_requested(slot: int)
 signal ability_level_requested(slot: int)
 signal sun_flare_requested()
+signal minimap_pan_requested(world_pos: Vector3)
+signal minimap_move_requested(world_pos: Vector3)
 
 const TOP_BAR_HEIGHT: float = 52.0
 const BOTTOM_BAR_HEIGHT: float = 176.0
@@ -280,6 +282,16 @@ func _build_ui() -> void:
 	_countdown_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_countdown_label)
 
+	var minimap_scene: PackedScene = load("res://scenes/ui/Minimap.tscn") as PackedScene
+	if minimap_scene != null:
+		var minimap: Control = minimap_scene.instantiate() as Control
+		minimap.name = "Minimap"
+		add_child(minimap)
+		if minimap.has_signal("pan_requested"):
+			minimap.connect("pan_requested", _on_minimap_pan_requested)
+		if minimap.has_signal("move_requested"):
+			minimap.connect("move_requested", _on_minimap_move_requested)
+
 
 func _refresh() -> void:
 	_phase_label.text = _phase_text()
@@ -499,6 +511,14 @@ func _on_recruit_pressed() -> void:
 
 func _on_sun_flare_pressed() -> void:
 	sun_flare_requested.emit()
+
+
+func _on_minimap_pan_requested(world_pos: Vector3) -> void:
+	minimap_pan_requested.emit(world_pos)
+
+
+func _on_minimap_move_requested(world_pos: Vector3) -> void:
+	minimap_move_requested.emit(world_pos)
 
 
 func _on_armory_pressed(upgrade_id: String) -> void:

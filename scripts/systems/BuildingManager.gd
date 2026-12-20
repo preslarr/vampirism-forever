@@ -972,12 +972,9 @@ func _human_unit_for_peer(peer_id: int) -> UnitController:
 	var units_root: Node = world.get_node_or_null("Units")
 	if units_root == null:
 		return null
-	var named: UnitController = units_root.get_node_or_null("Unit_%d" % peer_id) as UnitController
-	if named != null and named.role_id == "human":
-		return named
 	for child: Node in units_root.get_children():
 		var unit: UnitController = child as UnitController
-		if unit != null and unit.owner_peer_id == peer_id and unit.role_id == "human":
+		if unit != null and unit.is_alive and unit.owner_peer_id == peer_id and unit.role_id == "human":
 			return unit
 	return null
 

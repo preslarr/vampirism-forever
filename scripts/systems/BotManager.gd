@@ -87,6 +87,8 @@ func _tick_human_bot(peer_id: int, unit: UnitController) -> void:
 		return
 	if _repair_if_needed(peer_id, unit):
 		return
+	if _blood_moon_active() and _repair_walls_if_needed(peer_id, unit):
+		return
 	if not _unit_inside_pocket(unit, pocket):
 		unit.command_move(_pocket_world(pocket))
 		return
@@ -125,11 +127,17 @@ func _tick_vampire_bot(peer_id: int, unit: UnitController) -> void:
 	if economy_manager != null and economy_manager.unit_in_shop_range(unit):
 		_try_shop(peer_id, unit)
 	var prey: UnitController = _nearest_visible_enemy(unit)
+	var siege_target: BuildingEntity = _priority_siege_building(unit)
+	if _blood_moon_active() and siege_target != null:
+		var prey_close: bool = prey != null and _xz_distance(unit.global_position, prey.global_position) <= 7.0
+		if not prey_close:
+			_cast_vampire_combat(peer_id, unit, null)
+			unit.command_attack_building(siege_target.building_id)
+			return
 	if prey != null:
 		_cast_vampire_combat(peer_id, unit, prey)
 		unit.command_attack_unit(prey.unit_id)
 		return
-	var siege_target: BuildingEntity = _priority_siege_building(unit)
 	if siege_target != null:
 		_cast_vampire_combat(peer_id, unit, null)
 		unit.command_attack_building(siege_target.building_id)
@@ -282,6 +290,26 @@ func _repair_if_needed(peer_id: int, unit: UnitController) -> bool:
 	return true
 
 
+func _repair_walls_if_needed(peer_id: int, unit: UnitController) -> bool:
+	var wall: BuildingEntity = _most_damaged_owned_wall(peer_id)
+	if wall == null:
+		return false
+	if unit.move_state == UnitController.MoveState.REPAIRING:
+		return true
+	unit.command_repair(wall.building_id)
+	return true
+
+
+func _blood_moon_active() -> bool:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		world = get_parent().get_parent() if get_parent() != null else null
+	if world == null:
+		return false
+	var day_night: DayNightManager = world.get_node_or_null("Systems/DayNightManager") as DayNightManager
+	return day_night != null and day_night.is_blood_moon
+
+
 func _try_place_near(peer_id: int, unit: UnitController, data_id: String, cell: Vector2i) -> bool:
 	if building_manager == null or grid_manager == null:
 		return false
@@ -425,6 +453,31 @@ func _nearest_visible_enemy(unit: UnitController) -> UnitController:
 		if distance < best_distance:
 			best_distance = distance
 			best = other
+	return best
+
+
+func _most_damaged_owned_wall(peer_id: int) -> BuildingEntity:
+	if building_manager == null:
+		return null
+	var best: BuildingEntity = null
+	var worst_ratio: float = 0.995
+	for record_variant: Variant in building_manager.get_all_records():
+		var record: Dictionary = record_variant
+		if int(record.get("owner_peer_id", 0)) != peer_id:
+			continue
+		var data_id: String = str(record.get("data_id", ""))
+		if not data_id.begins_with("wall_"):
+			continue
+		var hp: float = float(record.get("hp", 0.0))
+		var max_hp: float = maxf(float(record.get("max_hp", 1.0)), 1.0)
+		var ratio: float = hp / max_hp
+		if ratio >= worst_ratio:
+			continue
+		var building: BuildingEntity = building_manager.get_building(int(record.get("building_id", -1)))
+		if building == null or not building.is_damaged():
+			continue
+		worst_ratio = ratio
+		best = building
 	return best
 
 

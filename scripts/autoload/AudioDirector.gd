@@ -11,6 +11,8 @@ const SFX_HEADSTART_HORN: String = "headstart_horn"
 const SFX_CONVERSION_SCREAM: String = "conversion_scream"
 const SFX_BLOOD_PACT: String = "blood_pact_shatter"
 const SFX_VICTORY: String = "victory_fanfare"
+const SFX_BLOOD_MOON_RISE: String = "blood_moon_rise"
+const SFX_BLOOD_MOON_FADE: String = "blood_moon_fade"
 
 const STREAM_PATHS: Dictionary = {
 	SFX_WOOD_CHOP: "res://assets/audio/wood_chop.wav",
@@ -24,6 +26,8 @@ const STREAM_PATHS: Dictionary = {
 	SFX_CONVERSION_SCREAM: "res://assets/audio/conversion_scream.wav",
 	SFX_BLOOD_PACT: "res://assets/audio/blood_pact_shatter.wav",
 	SFX_VICTORY: "res://assets/audio/victory_fanfare.wav",
+	SFX_BLOOD_MOON_RISE: "res://assets/audio/blood_moon_rise.wav",
+	SFX_BLOOD_MOON_FADE: "res://assets/audio/blood_moon_fade.wav",
 }
 
 var _streams: Dictionary = {}
@@ -46,6 +50,7 @@ func _ready() -> void:
 	_load_streams()
 	GameManager.match_state_updated.connect(_on_match_state_updated)
 	GameManager.combat_banner.connect(_on_combat_banner)
+	_bind_day_night()
 
 
 func has_stream(sfx_id: String) -> bool:
@@ -132,10 +137,32 @@ func _fog_manager() -> FogOfWarManager:
 
 
 func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:
+	_bind_day_night()
 	if state == GameManager.MatchState.HUNT:
 		play_ui(SFX_HEADSTART_HORN)
 	elif state == GameManager.MatchState.MATCH_OVER:
 		play_ui(SFX_VICTORY)
+
+
+func _bind_day_night() -> void:
+	var tree: SceneTree = get_tree()
+	if tree == null or tree.current_scene == null:
+		return
+	var day_night: DayNightManager = tree.current_scene.get_node_or_null("Systems/DayNightManager") as DayNightManager
+	if day_night == null:
+		return
+	if not day_night.blood_moon_started.is_connected(_on_blood_moon_started):
+		day_night.blood_moon_started.connect(_on_blood_moon_started)
+	if not day_night.blood_moon_ended.is_connected(_on_blood_moon_ended):
+		day_night.blood_moon_ended.connect(_on_blood_moon_ended)
+
+
+func _on_blood_moon_started() -> void:
+	play_ui(SFX_BLOOD_MOON_RISE)
+
+
+func _on_blood_moon_ended() -> void:
+	play_ui(SFX_BLOOD_MOON_FADE)
 
 
 func _on_combat_banner(message: String) -> void:

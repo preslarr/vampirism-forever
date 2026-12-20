@@ -15,3 +15,5 @@ Files:
 - `conversion_scream.wav`
 - `blood_pact_shatter.wav`
 - `victory_fanfare.wav`
+- `blood_moon_rise.wav`
+- `blood_moon_fade.wav`

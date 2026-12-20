@@ -73,6 +73,7 @@ var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _match_elapsed: float = 0.0
 var _pending_familiar_respawns: Dictionary = {}
 var _blood_pact_shattered: bool = false
+var _next_unit_id: int = 1
 
 
 func _ready() -> void:
@@ -239,6 +240,11 @@ func on_unit_killed(victim: UnitController, killer_peer_id: int) -> void:
 			_shatter_blood_pact()
 		_evaluate_win_conditions()
 		return
+
+	if victim.role_id == "slayer":
+		var buildings: BuildingManager = _building_manager()
+		if buildings != null:
+			buildings.note_slayer_death(victim.owner_peer_id)
 
 	_despawn_unit_node(victim)
 	_evaluate_win_conditions()
@@ -537,6 +543,11 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 		return
 	if not from_timeout and not _all_connected_peers_ready():
 		return
+	_next_unit_id = 1
+	_begin_building_match()
+	_begin_economy_match()
+	_begin_combat_match()
+	_begin_ability_match()
 	if not _spawn_match_units():
 		return
 	_spawned_match_units = true
@@ -544,9 +555,6 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_last_countdown_second = -1
 	_match_elapsed = 0.0
 	_init_scoreboard()
-	_begin_building_match()
-	_begin_economy_match()
-	_begin_combat_match()
 	rpc_match_state_changed.rpc(MatchState.HEADSTART, float(headstart_seconds), -1)
 
 
@@ -598,6 +606,31 @@ func _spawn_match_units() -> bool:
 	return true
 
 
+func spawn_player_unit(
+	peer_id: int,
+	role_id: String,
+	spawn_pos: Vector3,
+	invuln_sec: float = 0.0,
+	snapshot: Dictionary = {}
+) -> bool:
+	if not multiplayer.is_server() and NetworkManager.has_active_peer():
+		return false
+	var world: Node = get_tree().current_scene
+	if world == null or not world.has_node("UnitSpawner"):
+		return false
+	var spawner: MultiplayerSpawner = world.get_node("UnitSpawner") as MultiplayerSpawner
+	if spawner == null:
+		return false
+	_spawn_unit(spawner, peer_id, role_id, spawn_pos, invuln_sec, snapshot)
+	return true
+
+
+func allocate_unit_id() -> int:
+	var unit_id: int = _next_unit_id
+	_next_unit_id += 1
+	return unit_id
+
+
 func _spawn_unit(
 	spawner: MultiplayerSpawner,
 	peer_id: int,
@@ -608,7 +641,7 @@ func _spawn_unit(
 ) -> void:
 	var data: Dictionary = {
 		"owner_peer_id": peer_id,
-		"unit_id": peer_id,
+		"unit_id": allocate_unit_id(),
 		"role_id": role_id,
 		"position": spawn_pos,
 		"invuln_sec": invuln_sec,
@@ -801,6 +834,15 @@ func _begin_combat_match() -> void:
 		combat_manager.begin_match()
 
 
+func _begin_ability_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var ability_manager: AbilityManager = world.get_node_or_null("Systems/AbilityManager") as AbilityManager
+	if ability_manager != null:
+		ability_manager.begin_match()
+
+
 func _send_building_snapshot(peer_id: int) -> void:
 	var world: Node = get_tree().current_scene
 	if world == null:
@@ -860,10 +902,16 @@ func _despawn_owned_slayers(peer_id: int) -> void:
 	var units_root: Node = world.get_node_or_null("Units")
 	if units_root == null:
 		return
+	var had_slayer: bool = false
 	for child: Node in units_root.get_children():
 		var unit: UnitController = child as UnitController
 		if unit != null and unit.owner_peer_id == peer_id and unit.role_id == "slayer":
+			had_slayer = true
 			_despawn_unit_node(unit)
+	if had_slayer:
+		var buildings: BuildingManager = _building_manager()
+		if buildings != null:
+			buildings.note_slayer_death(peer_id)
 
 
 func _handle_familiar_death(victim: UnitController) -> void:

@@ -24,6 +24,12 @@ const BLOOD_SHOP_IDS: Array[String] = [
 	"blood_vial",
 	"blood_ward",
 ]
+const SLAYER_UPGRADE_IDS: Array[String] = [
+	"slayer_bolts",
+	"slayer_plate",
+	"slayer_boots",
+]
+const SLAYER_PLATE_ARMOR_PER_RANK: float = 2.0
 
 var grid_manager: GridManager = null
 var building_manager: BuildingManager = null
@@ -31,12 +37,14 @@ var wards_root: Node3D = null
 
 var local_shop_ranks: Dictionary = {}
 var local_shop_cooldowns: Dictionary = {}
+var local_slayer_ranks: Dictionary = {}
 
 var _player_lumber: Dictionary = {}
 var _player_gold: Dictionary = {}
 var _gold_frac: Dictionary = {}
 var _shop_ranks: Dictionary = {}
 var _shop_cooldowns: Dictionary = {}
+var _slayer_ranks: Dictionary = {}
 var _harvest_progress: Dictionary = {}
 var _vial_left: Dictionary = {}
 var _vial_remaining_heal: Dictionary = {}
@@ -66,6 +74,7 @@ func begin_match() -> void:
 	_gold_frac.clear()
 	_shop_ranks.clear()
 	_shop_cooldowns.clear()
+	_slayer_ranks.clear()
 	_harvest_progress.clear()
 	_vial_left.clear()
 	_vial_remaining_heal.clear()
@@ -75,8 +84,10 @@ func begin_match() -> void:
 	for peer_id: int in _roster_peer_ids():
 		_set_starting_resources(peer_id)
 		_ensure_shop_state(peer_id)
+		_ensure_slayer_state(peer_id)
 		_sync_resources(peer_id)
 		_sync_shop_state(peer_id)
+		_sync_slayer_state(peer_id)
 
 
 func begin_sandbox() -> void:
@@ -85,9 +96,11 @@ func begin_sandbox() -> void:
 	_match_started = true
 	_set_starting_resources(1)
 	_ensure_shop_state(1)
+	_ensure_slayer_state(1)
 	GameManager.local_team = GameManager.Team.HUMAN
 	_sync_resources(1)
 	_sync_shop_state(1)
+	_sync_slayer_state(1)
 
 
 func request_debug_resources() -> void:
@@ -115,6 +128,7 @@ func send_snapshot_to(peer_id: int) -> void:
 	if _player_lumber.has(peer_id):
 		rpc_owner_resources_changed.rpc_id(peer_id, int(_player_lumber[peer_id]), int(_player_gold[peer_id]))
 	_sync_shop_state(peer_id)
+	_sync_slayer_state(peer_id)
 	for ward_id_variant: Variant in _wards.keys():
 		var ward: Dictionary = _wards[ward_id_variant]
 		rpc_blood_ward_spawned.rpc_id(
@@ -157,7 +171,9 @@ func reset_converted_familiar(peer_id: int) -> void:
 	_gold_frac[peer_id] = 0.0
 	_shop_ranks.erase(peer_id)
 	_shop_cooldowns.erase(peer_id)
+	_slayer_ranks.erase(peer_id)
 	_ensure_shop_state(peer_id)
+	_ensure_slayer_state(peer_id)
 	_vial_left.erase(peer_id)
 	_vial_remaining_heal.erase(peer_id)
 	GameManager.note_gold_earned(peer_id, GameManager.FAMILIAR_START_GOLD)
@@ -184,6 +200,39 @@ func request_buy_shop_item(upgrade_id: String) -> void:
 		rpc_request_buy_shop_item.rpc_id(1, upgrade_id)
 	else:
 		_server_buy_shop_item(1, upgrade_id)
+
+
+func request_buy_slayer_upgrade(upgrade_id: String) -> void:
+	if NetworkManager.has_active_peer():
+		rpc_request_buy_slayer_upgrade.rpc_id(1, upgrade_id)
+	else:
+		_server_buy_slayer_upgrade(1, upgrade_id)
+
+
+func apply_slayer_upgrades_to_peer(peer_id: int) -> void:
+	if not _is_authority():
+		return
+	_ensure_slayer_state(peer_id)
+	var slayer: UnitController = _slayer_unit_for_peer(peer_id)
+	if slayer == null or not slayer.is_alive:
+		return
+	var ranks: Dictionary = _slayer_ranks[peer_id]
+	for upgrade_id: String in SLAYER_UPGRADE_IDS:
+		var rank: int = int(ranks.get(upgrade_id, 0))
+		if rank <= 0:
+			continue
+		var data: ShopUpgradeData = GameDatabase.get_shop_upgrade(upgrade_id)
+		if data == null:
+			continue
+		for _i: int in range(rank):
+			_apply_slayer_permanent(slayer, data)
+
+
+func slayer_rank_of(peer_id: int, upgrade_id: String) -> int:
+	if not _is_authority() and NetworkManager.has_active_peer() and peer_id == multiplayer.get_unique_id():
+		return int(local_slayer_ranks.get(upgrade_id, 0))
+	_ensure_slayer_state(peer_id)
+	return int((_slayer_ranks[peer_id] as Dictionary).get(upgrade_id, 0))
 
 
 func server_harvest(unit: UnitController, tree_cell: Vector2i, delta: float) -> bool:
@@ -275,6 +324,16 @@ func rpc_request_buy_shop_item(upgrade_id: String) -> void:
 	_server_buy_shop_item(sender_id, upgrade_id)
 
 
+@rpc("any_peer", "call_local", "reliable")
+func rpc_request_buy_slayer_upgrade(upgrade_id: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	_server_buy_slayer_upgrade(sender_id, upgrade_id)
+
+
 @rpc("authority", "call_local", "reliable")
 func rpc_owner_resources_changed(lumber: int, gold: int) -> void:
 	GameManager.local_lumber = lumber
@@ -286,6 +345,12 @@ func rpc_owner_resources_changed(lumber: int, gold: int) -> void:
 func rpc_owner_shop_state_changed(ranks: Dictionary, cooldowns: Dictionary) -> void:
 	local_shop_ranks = ranks.duplicate(true)
 	local_shop_cooldowns = cooldowns.duplicate(true)
+	shop_state_changed.emit()
+
+
+@rpc("authority", "call_local", "reliable")
+func rpc_owner_slayer_state_changed(ranks: Dictionary) -> void:
+	local_slayer_ranks = ranks.duplicate(true)
 	shop_state_changed.emit()
 
 
@@ -385,6 +450,56 @@ func _apply_permanent(unit: UnitController, data: ShopUpgradeData) -> void:
 			unit.move_speed += data.bonus_per_rank
 		"siege_mult":
 			unit.siege_mult += data.bonus_per_rank
+		_:
+			pass
+
+
+func _server_buy_slayer_upgrade(peer_id: int, upgrade_id: String) -> void:
+	if not _match_allows_actions():
+		_reject(peer_id, "Slayer Armory is locked during this match phase")
+		return
+	if _team_for_peer(peer_id) != GameManager.Team.HUMAN:
+		_reject(peer_id, "Only Humans can buy Slayer Armory upgrades")
+		return
+	if not SLAYER_UPGRADE_IDS.has(upgrade_id):
+		_reject(peer_id, "Unknown Slayer Armory upgrade")
+		return
+	if not _owns_completed_slayer_guild(peer_id):
+		_reject(peer_id, "Build a completed Slayer's Guild first")
+		return
+	var data: ShopUpgradeData = GameDatabase.get_shop_upgrade(upgrade_id)
+	if data == null:
+		_reject(peer_id, "Unknown Slayer Armory upgrade")
+		return
+	_ensure_slayer_state(peer_id)
+	var ranks: Dictionary = _slayer_ranks[peer_id]
+	var rank: int = int(ranks.get(upgrade_id, 0))
+	if rank >= data.max_rank:
+		_reject(peer_id, "%s is already max rank" % data.display_name)
+		return
+	var cost: int = _shop_cost(data, rank)
+	if gold_of(peer_id) < cost:
+		_reject(peer_id, "Not enough Gold")
+		return
+	spend(peer_id, 0, cost)
+	ranks[upgrade_id] = rank + 1
+	_slayer_ranks[peer_id] = ranks
+	var slayer: UnitController = _slayer_unit_for_peer(peer_id)
+	if slayer != null and slayer.is_alive:
+		_apply_slayer_permanent(slayer, data)
+	_sync_slayer_state(peer_id)
+
+
+func _apply_slayer_permanent(unit: UnitController, data: ShopUpgradeData) -> void:
+	match data.stat_key:
+		"damage":
+			unit.attack_damage += data.bonus_per_rank
+		"hp_armor":
+			unit.max_hp += data.bonus_per_rank
+			unit.hp += data.bonus_per_rank
+			unit.armor += SLAYER_PLATE_ARMOR_PER_RANK
+		"move_speed":
+			unit.move_speed += data.bonus_per_rank
 		_:
 			pass
 
@@ -588,6 +703,53 @@ func _ensure_shop_state(peer_id: int) -> void:
 		_shop_cooldowns[peer_id] = cooldowns
 
 
+func _ensure_slayer_state(peer_id: int) -> void:
+	if not _slayer_ranks.has(peer_id):
+		var ranks: Dictionary = {}
+		for upgrade_id: String in SLAYER_UPGRADE_IDS:
+			ranks[upgrade_id] = 0
+		_slayer_ranks[peer_id] = ranks
+
+
+func _sync_slayer_state(peer_id: int) -> void:
+	_ensure_slayer_state(peer_id)
+	var ranks: Dictionary = (_slayer_ranks[peer_id] as Dictionary).duplicate(true)
+	if not NetworkManager.has_active_peer():
+		local_slayer_ranks = ranks
+		shop_state_changed.emit()
+		return
+	rpc_owner_slayer_state_changed.rpc_id(peer_id, ranks)
+
+
+func _owns_completed_slayer_guild(peer_id: int) -> bool:
+	if building_manager == null:
+		return false
+	for record_variant: Variant in building_manager.get_all_records():
+		var record: Dictionary = record_variant
+		if int(record.get("owner_peer_id", 0)) != peer_id:
+			continue
+		if str(record.get("data_id", "")) != "slayer_guild":
+			continue
+		if bool(record.get("constructing", false)):
+			continue
+		return true
+	return false
+
+
+func _slayer_unit_for_peer(peer_id: int) -> UnitController:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return null
+	var units_root: Node = world.get_node_or_null("Units")
+	if units_root == null:
+		return null
+	for child: Node in units_root.get_children():
+		var unit: UnitController = child as UnitController
+		if unit != null and unit.owner_peer_id == peer_id and unit.role_id == "slayer":
+			return unit
+	return null
+
+
 func _sync_resources(peer_id: int) -> void:
 	_ensure_player(peer_id)
 	var lumber: int = int(_player_lumber[peer_id])
@@ -681,9 +843,12 @@ func _is_authority() -> bool:
 func _reset_local_shop_state() -> void:
 	local_shop_ranks.clear()
 	local_shop_cooldowns.clear()
+	local_slayer_ranks.clear()
 	for upgrade_id: String in BLOOD_SHOP_IDS:
 		local_shop_ranks[upgrade_id] = 0
 		local_shop_cooldowns[upgrade_id] = 0.0
+	for upgrade_id: String in SLAYER_UPGRADE_IDS:
+		local_slayer_ranks[upgrade_id] = 0
 
 
 func _clear_wards(broadcast: bool) -> void:
@@ -707,6 +872,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	_gold_frac.erase(peer_id)
 	_shop_ranks.erase(peer_id)
 	_shop_cooldowns.erase(peer_id)
+	_slayer_ranks.erase(peer_id)
 	_vial_left.erase(peer_id)
 	_vial_remaining_heal.erase(peer_id)
 	var ids: Array = _wards.keys()

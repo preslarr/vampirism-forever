@@ -11,6 +11,7 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var building_manager: BuildingManager = $Systems/BuildingManager
 @onready var economy_manager: EconomyManager = $Systems/EconomyManager
 @onready var combat_manager: CombatManager = $Systems/CombatManager
+@onready var ability_manager: AbilityManager = $Systems/AbilityManager
 @onready var units_root: Node3D = $Units
 @onready var buildings_root: Node3D = $Buildings
 @onready var wards_root: Node3D = $Wards
@@ -32,6 +33,8 @@ var _ghost_valid: bool = false
 var _ghost_reason: String = ""
 var _ghost_root: Node3D = null
 var _ghost_mesh: MeshInstance3D = null
+var _pending_ability_slot: int = -1
+var _ability_target_mode: bool = false
 
 
 func _ready() -> void:
@@ -47,8 +50,11 @@ func _ready() -> void:
 	economy_manager.setup(grid_manager, building_manager, wards_root)
 	building_manager.setup(grid_manager, buildings_root, economy_manager)
 	combat_manager.setup(grid_manager, building_manager, economy_manager)
+	ability_manager.setup(grid_manager, building_manager, combat_manager, economy_manager, pathfinding)
+	combat_manager.bind_ability_manager(ability_manager)
 	building_manager.action_rejected.connect(_on_building_action_rejected)
 	economy_manager.action_rejected.connect(_on_building_action_rejected)
+	ability_manager.action_rejected.connect(_on_building_action_rejected)
 	economy_manager.harvest_popup.connect(_on_harvest_popup)
 	_sync_sanctum_gates_to_match_state()
 	units_root.child_entered_tree.connect(_on_unit_entered)
@@ -61,6 +67,18 @@ func _ready() -> void:
 		hud_root.connect("upgrade_requested", _on_upgrade_requested)
 	if hud_root.has_signal("sell_requested"):
 		hud_root.connect("sell_requested", _on_sell_requested)
+	if hud_root.has_signal("recruit_slayer_requested"):
+		hud_root.connect("recruit_slayer_requested", _on_recruit_slayer_requested)
+	if hud_root.has_signal("slayer_upgrade_requested"):
+		hud_root.connect("slayer_upgrade_requested", _on_slayer_upgrade_requested)
+	if hud_root.has_signal("ability_cast_requested"):
+		hud_root.connect("ability_cast_requested", _on_ability_cast_requested)
+	if hud_root.has_signal("ability_level_requested"):
+		hud_root.connect("ability_level_requested", _on_ability_level_requested)
+	if hud_root.has_signal("sun_flare_requested"):
+		hud_root.connect("sun_flare_requested", _on_sun_flare_requested)
+	if hud_root.has_method("bind_ability_manager"):
+		hud_root.call("bind_ability_manager", ability_manager)
 	if blood_shop.has_method("bind_economy"):
 		blood_shop.call("bind_economy", economy_manager)
 	if blood_shop.has_signal("buy_requested"):
@@ -72,6 +90,7 @@ func _ready() -> void:
 		building_manager.begin_sandbox()
 		economy_manager.begin_sandbox()
 		combat_manager.begin_match()
+		ability_manager.begin_sandbox()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
@@ -107,6 +126,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _inputs_locked():
 		return
 	if key_event != null and key_event.pressed and not key_event.echo:
+		if _handle_ability_hotkey(key_event):
+			get_viewport().set_input_as_handled()
+			return
+		if _handle_hero_hotkey(key_event):
+			get_viewport().set_input_as_handled()
+			return
 		if _handle_building_hotkey(key_event):
 			get_viewport().set_input_as_handled()
 			return
@@ -117,6 +142,42 @@ func _unhandled_input(event: InputEvent) -> void:
 		_handle_left_click(mouse_button.position)
 	elif mouse_button.button_index == MOUSE_BUTTON_RIGHT:
 		_handle_right_click(mouse_button.position)
+
+
+func _handle_hero_hotkey(key_event: InputEventKey) -> bool:
+	if _build_menu_open():
+		return false
+	if key_event.is_action_pressed("select_hero_1") or key_event.physical_keycode == KEY_1:
+		return _select_owned_role("human") or _select_owned_role("elder_vampire") or _select_owned_role("familiar")
+	if key_event.is_action_pressed("select_hero_2") or key_event.physical_keycode == KEY_2:
+		return _select_owned_role("slayer")
+	return false
+
+
+func _handle_ability_hotkey(key_event: InputEventKey) -> bool:
+	if key_event.is_action_pressed("cancel") or key_event.physical_keycode == KEY_ESCAPE:
+		if _ability_target_mode:
+			_cancel_ability_targeting()
+			return true
+	var slot: int = -1
+	if key_event.is_action_pressed("ability_q") or key_event.physical_keycode == KEY_Q:
+		slot = 0
+	elif key_event.is_action_pressed("ability_w") or key_event.physical_keycode == KEY_W:
+		slot = 1
+	elif key_event.is_action_pressed("ability_e") or key_event.physical_keycode == KEY_E:
+		slot = 2
+	elif key_event.is_action_pressed("ability_r") or key_event.physical_keycode == KEY_R:
+		slot = 3
+	if slot < 0:
+		return false
+	if key_event.ctrl_pressed:
+		_request_level_ability(slot)
+		return true
+	if is_instance_valid(selected_building) and selected_building.data_id == "watchtower" and slot == 0:
+		ability_manager.request_sun_flare(selected_building.building_id)
+		return true
+	_request_cast_ability(slot)
+	return true
 
 
 func _handle_building_hotkey(key_event: InputEventKey) -> bool:
@@ -193,10 +254,11 @@ func _spawn_unit_from_data(data: Variant) -> Node:
 	var unit_scene: PackedScene = load(UNIT_SCENE_PATH) as PackedScene
 	var unit: UnitController = unit_scene.instantiate() as UnitController
 	var peer_id: int = int(info.get("owner_peer_id", 1))
-	unit.name = "Unit_%d" % peer_id
+	var unit_id: int = int(info.get("unit_id", peer_id))
+	unit.name = "Unit_%d" % unit_id
 	unit.role_id = str(info.get("role_id", "human"))
 	unit.owner_peer_id = peer_id
-	unit.unit_id = int(info.get("unit_id", peer_id))
+	unit.unit_id = unit_id
 	var spawn_pos: Vector3 = info.get("position", Vector3.ZERO)
 	unit.position = spawn_pos
 	unit.invuln_left = float(info.get("invuln_sec", 0.0))
@@ -211,20 +273,36 @@ func _on_unit_entered(node: Node) -> void:
 	if unit == null:
 		return
 	unit.bind_world(grid_manager, pathfinding)
+	if not unit.tree_exiting.is_connected(_on_unit_exiting):
+		unit.tree_exiting.connect(_on_unit_exiting.bind(unit))
+	if multiplayer.is_server() or not NetworkManager.has_active_peer():
+		ability_manager.sync_unit_abilities(unit)
 	if unit.is_locally_owned():
-		selected_unit = unit
-		if camera_rig.has_method("set_follow_target"):
-			camera_rig.call("set_follow_target", unit)
-		_refresh_hud_selection()
+		if selected_unit == null or not is_instance_valid(selected_unit) or not selected_unit.is_alive:
+			selected_unit = unit
+			if camera_rig.has_method("set_follow_target"):
+				camera_rig.call("set_follow_target", unit)
+			_refresh_hud_selection()
+
+
+func _on_unit_exiting(unit: UnitController) -> void:
+	if unit != selected_unit:
+		return
+	selected_unit = null
+	_cancel_ability_targeting()
+	if camera_rig.has_method("set_follow_target"):
+		camera_rig.call("set_follow_target", null)
+	_refresh_hud_selection()
 
 
 func _spawn_test_human() -> void:
 	var unit_scene: PackedScene = load(UNIT_SCENE_PATH) as PackedScene
 	var unit: UnitController = unit_scene.instantiate() as UnitController
-	unit.name = "TestHuman"
+	unit.name = "Unit_1"
 	unit.role_id = "human"
 	unit.owner_peer_id = 1
-	unit.unit_id = 1
+	unit.unit_id = GameManager.allocate_unit_id()
+	unit.name = "Unit_%d" % unit.unit_id
 	var spawn: Vector3 = grid_manager.cell_to_world(HUMAN_SPAWN_CELL)
 	unit.position = spawn
 	units_root.add_child(unit)
@@ -233,6 +311,9 @@ func _spawn_test_human() -> void:
 
 
 func _handle_left_click(screen_pos: Vector2) -> void:
+	if _ability_target_mode:
+		_confirm_ability_target(screen_pos)
+		return
 	if not _ghost_data_id.is_empty():
 		_update_ghost_from_mouse()
 		if _ghost_valid:
@@ -249,6 +330,9 @@ func _handle_left_click(screen_pos: Vector2) -> void:
 
 
 func _handle_right_click(screen_pos: Vector2) -> void:
+	if _ability_target_mode:
+		_cancel_ability_targeting()
+		return
 	if not _ghost_data_id.is_empty():
 		_cancel_ghost()
 		return
@@ -614,8 +698,6 @@ func _on_lobby_updated() -> void:
 func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> void:
 	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
 		grid_manager.open_sanctum_gates()
-	if selected_building != null and not is_instance_valid(selected_building):
-		selected_building = null
 	_refresh_hud_selection()
 
 
@@ -625,7 +707,9 @@ func _sync_sanctum_gates_to_match_state() -> void:
 
 
 func _refresh_hud_selection() -> void:
-	if selected_building != null and not is_instance_valid(selected_building):
+	if not is_instance_valid(selected_unit):
+		selected_unit = null
+	if not is_instance_valid(selected_building):
 		selected_building = null
 	if hud_root != null and hud_root.has_method("set_selected_unit"):
 		hud_root.call("set_selected_unit", selected_unit)
@@ -656,3 +740,123 @@ func _inputs_locked() -> bool:
 		GameManager.match_state == GameManager.MatchState.LOADING
 		or GameManager.match_state == GameManager.MatchState.MATCH_OVER
 	)
+
+
+func _select_owned_role(role_id: String) -> bool:
+	var local_peer: int = 1
+	if NetworkManager.has_active_peer():
+		local_peer = multiplayer.get_unique_id()
+	for child: Node in units_root.get_children():
+		var unit: UnitController = child as UnitController
+		if unit == null or not unit.is_alive:
+			continue
+		if unit.owner_peer_id != local_peer or unit.role_id != role_id:
+			continue
+		selected_unit = unit
+		selected_building = null
+		if camera_rig.has_method("set_follow_target"):
+			camera_rig.call("set_follow_target", unit)
+		_refresh_hud_selection()
+		return true
+	return false
+
+
+func _request_cast_ability(slot: int) -> void:
+	if selected_unit == null or not selected_unit.is_locally_owned() or not selected_unit.is_alive:
+		return
+	var ability: AbilityData = _ability_data_for_selected(slot)
+	if ability == null:
+		return
+	match ability.target_type:
+		AbilityData.TargetType.INSTANT:
+			ability_manager.request_cast_ability(
+				selected_unit.unit_id,
+				slot,
+				selected_unit.global_position,
+				-1
+			)
+		AbilityData.TargetType.POINT, AbilityData.TargetType.DIRECTION:
+			# Quick-cast toward mouse cursor.
+			var mouse: Vector2 = get_viewport().get_mouse_position()
+			var world_pos: Vector3 = _world_point_from_screen(mouse)
+			ability_manager.request_cast_ability(selected_unit.unit_id, slot, world_pos, -1)
+		AbilityData.TargetType.UNIT_ENEMY, AbilityData.TargetType.BUILDING_ALLY:
+			_pending_ability_slot = slot
+			_ability_target_mode = true
+			_show_toast("Select a target for %s" % ability.display_name)
+		_:
+			pass
+
+
+func _request_level_ability(slot: int) -> void:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		return
+	ability_manager.request_level_ability(selected_unit.unit_id, slot)
+
+
+func _confirm_ability_target(screen_pos: Vector2) -> void:
+	if selected_unit == null or not selected_unit.is_locally_owned():
+		_cancel_ability_targeting()
+		return
+	var ability: AbilityData = _ability_data_for_selected(_pending_ability_slot)
+	if ability == null:
+		_cancel_ability_targeting()
+		return
+	var target_id: int = -1
+	var target_pos: Vector3 = _world_point_from_screen(screen_pos)
+	if ability.target_type == AbilityData.TargetType.UNIT_ENEMY:
+		var unit_hit: Dictionary = _raycast(screen_pos, 2 | 4)
+		var target_unit: UnitController = unit_hit.get("collider") as UnitController
+		if target_unit == null or not target_unit.is_alive or target_unit.team == selected_unit.team:
+			_show_toast("Select an enemy unit")
+			return
+		target_id = target_unit.unit_id
+		target_pos = target_unit.global_position
+	elif ability.target_type == AbilityData.TargetType.BUILDING_ALLY:
+		var building_hit: Dictionary = _raycast(screen_pos, 8)
+		var building: BuildingEntity = _building_from_collider(building_hit.get("collider"))
+		if building == null or building.team != selected_unit.team:
+			_show_toast("Select a friendly building")
+			return
+		target_id = building.building_id
+		target_pos = building.footprint_center()
+	ability_manager.request_cast_ability(selected_unit.unit_id, _pending_ability_slot, target_pos, target_id)
+	_cancel_ability_targeting()
+
+
+func _cancel_ability_targeting() -> void:
+	_ability_target_mode = false
+	_pending_ability_slot = -1
+
+
+func _ability_data_for_selected(slot: int) -> AbilityData:
+	if selected_unit == null:
+		return null
+	var stats: UnitStatsData = GameDatabase.get_unit(selected_unit.role_id)
+	if stats == null or slot < 0 or slot >= stats.ability_ids.size():
+		return null
+	return GameDatabase.get_ability(stats.ability_ids[slot])
+
+
+func _on_recruit_slayer_requested() -> void:
+	if not is_instance_valid(selected_building) or selected_building.data_id != "slayer_guild":
+		return
+	building_manager.request_recruit_slayer(selected_building.building_id)
+
+
+func _on_slayer_upgrade_requested(upgrade_id: String) -> void:
+	economy_manager.request_buy_slayer_upgrade(upgrade_id)
+
+
+func _on_ability_cast_requested(slot: int) -> void:
+	_request_cast_ability(slot)
+
+
+func _on_ability_level_requested(slot: int) -> void:
+	_request_level_ability(slot)
+
+
+func _on_sun_flare_requested() -> void:
+	if not is_instance_valid(selected_building) or selected_building.data_id != "watchtower":
+		return
+	ability_manager.request_sun_flare(selected_building.building_id)

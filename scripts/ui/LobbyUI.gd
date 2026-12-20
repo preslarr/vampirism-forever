@@ -4,6 +4,9 @@ var _player_list: ItemList = null
 var _human_button: Button = null
 var _vampire_button: Button = null
 var _auto_button: Button = null
+var _subclass_row: HBoxContainer = null
+var _subclass_desc: Label = null
+var _subclass_buttons: Dictionary = {}
 var _headstart_option: OptionButton = null
 var _start_button: Button = null
 var _status_label: Label = null
@@ -80,6 +83,23 @@ func _build_ui() -> void:
 	team_row.add_child(_vampire_button)
 	team_row.add_child(_auto_button)
 
+	var subclass_label: Label = Label.new()
+	subclass_label.text = "Vampire Sub-Class"
+	root.add_child(subclass_label)
+
+	_subclass_row = HBoxContainer.new()
+	_subclass_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_subclass_row.add_theme_constant_override("separation", 8)
+	root.add_child(_subclass_row)
+	for subclass_id: String in VampireSubclasses.IDS:
+		var button: Button = _make_subclass_button(subclass_id)
+		_subclass_buttons[subclass_id] = button
+		_subclass_row.add_child(button)
+
+	_subclass_desc = Label.new()
+	_subclass_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(_subclass_desc)
+
 	var headstart_label: Label = Label.new()
 	headstart_label.text = "Headstart"
 	root.add_child(headstart_label)
@@ -117,6 +137,16 @@ func _make_team_button(label: String, preference: int) -> Button:
 	return button
 
 
+func _make_subclass_button(subclass_id: String) -> Button:
+	var button: Button = Button.new()
+	button.text = VampireSubclasses.display_name(subclass_id)
+	button.toggle_mode = true
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.tooltip_text = VampireSubclasses.tooltip(subclass_id)
+	button.pressed.connect(_on_subclass_pressed.bind(subclass_id))
+	return button
+
+
 func _make_action_button(label: String, handler: Callable) -> Button:
 	var button: Button = Button.new()
 	button.text = label
@@ -151,17 +181,22 @@ func _refresh() -> void:
 			team_badge,
 			_preference_label(int(entry.get("preference", GameManager.TeamPreference.AUTO))),
 		]
+		if _shows_subclass(entry):
+			line += " — %s" % VampireSubclasses.display_name(str(entry.get("vampire_subclass", VampireSubclasses.DEFAULT_ID)))
 		_player_list.add_item(line)
 		_roster_ids.append(peer_id)
 
 	var local_id: int = multiplayer.get_unique_id()
 	var local_preference: int = GameManager.TeamPreference.AUTO
+	var local_subclass: String = VampireSubclasses.DEFAULT_ID
 	if GameManager.players.has(local_id):
 		var local_entry: Dictionary = GameManager.players[local_id]
 		local_preference = int(local_entry.get("preference", GameManager.TeamPreference.AUTO))
+		local_subclass = VampireSubclasses.normalize(str(local_entry.get("vampire_subclass", VampireSubclasses.DEFAULT_ID)))
 	_human_button.button_pressed = local_preference == GameManager.TeamPreference.HUMAN
 	_vampire_button.button_pressed = local_preference == GameManager.TeamPreference.VAMPIRE
 	_auto_button.button_pressed = local_preference == GameManager.TeamPreference.AUTO
+	_refresh_subclass_selector(local_subclass, GameManager.lobby_locked)
 
 	var host: bool = GameManager.is_local_host()
 	var roster_full: bool = ids.size() >= GameManager.MAX_ROSTER_SIZE
@@ -188,6 +223,26 @@ func _select_headstart(seconds: int) -> void:
 			return
 
 
+func _refresh_subclass_selector(subclass_id: String, locked: bool) -> void:
+	for key: Variant in _subclass_buttons.keys():
+		var id: String = str(key)
+		var button: Button = _subclass_buttons[id] as Button
+		if button == null:
+			continue
+		button.button_pressed = id == subclass_id
+		button.disabled = locked
+	if _subclass_desc != null:
+		_subclass_desc.text = VampireSubclasses.tooltip(subclass_id)
+
+
+func _shows_subclass(entry: Dictionary) -> bool:
+	var team: int = int(entry.get("team", -1))
+	if team == GameManager.Team.VAMPIRE:
+		return true
+	var preference: int = int(entry.get("preference", GameManager.TeamPreference.AUTO))
+	return preference == GameManager.TeamPreference.VAMPIRE or preference == GameManager.TeamPreference.AUTO
+
+
 func _preference_label(preference: int) -> String:
 	if preference == GameManager.TeamPreference.HUMAN:
 		return "Human"
@@ -212,6 +267,10 @@ func _team_badge(entry: Dictionary) -> String:
 
 func _on_team_pressed(preference: int) -> void:
 	_request_team(preference)
+
+
+func _on_subclass_pressed(subclass_id: String) -> void:
+	GameManager.rpc_request_vampire_subclass.rpc_id(1, subclass_id)
 
 
 func _request_team(preference: int) -> void:

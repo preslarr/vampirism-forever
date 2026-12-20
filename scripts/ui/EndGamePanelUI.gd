@@ -79,16 +79,19 @@ func _refresh() -> void:
 func _rebuild_table() -> void:
 	for child: Node in _table.get_children():
 		child.queue_free()
-	_table.add_child(_make_row("Player", "Team", "Kills", "Conv", "Bldgs", "Gold", "Survival", true))
+	_table.add_child(_make_row("Player", "Team", "Class", "Kills", "Conv", "Bldgs", "Gold", "Survival", true))
 	var rows: Array = GameManager.scoreboard_rows()
 	for row_variant: Variant in rows:
 		var row: Dictionary = row_variant
 		var team_name: String = "Human"
+		var class_name_label: String = "—"
 		if int(row.get("team", GameManager.Team.HUMAN)) == GameManager.Team.VAMPIRE:
 			team_name = "Vampire"
+			class_name_label = VampireSubclasses.display_name(str(row.get("vampire_subclass", VampireSubclasses.DEFAULT_ID)))
 		_table.add_child(_make_row(
 			str(row.get("name", "Player")),
 			team_name,
+			class_name_label,
 			str(int(row.get("kills", 0))),
 			str(int(row.get("conversions", 0))),
 			str(int(row.get("buildings_destroyed", 0))),
@@ -101,6 +104,7 @@ func _rebuild_table() -> void:
 func _make_row(
 	player_name: String,
 	team_name: String,
+	class_name_label: String,
 	kills: String,
 	conversions: String,
 	buildings: String,
@@ -111,8 +115,8 @@ func _make_row(
 	var row: HBoxContainer = HBoxContainer.new()
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_theme_constant_override("separation", 10)
-	var values: Array[String] = [player_name, team_name, kills, conversions, buildings, gold, survival]
-	var widths: Array[float] = [150.0, 80.0, 60.0, 60.0, 60.0, 70.0, 80.0]
+	var values: Array[String] = [player_name, team_name, class_name_label, kills, conversions, buildings, gold, survival]
+	var widths: Array[float] = [130.0, 70.0, 110.0, 50.0, 50.0, 54.0, 60.0, 74.0]
 	for index: int in range(values.size()):
 		var label: Label = Label.new()
 		label.text = values[index]

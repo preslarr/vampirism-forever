@@ -348,6 +348,7 @@ func _server_cast_ability(peer_id: int, unit_id: int, slot: int, target_pos: Vec
 	if ability == null:
 		_reject(peer_id, "Unknown ability")
 		return
+	ability = VampireSubclasses.resolved_ability(unit, ability)
 	var rank: int = _rank_of(unit, slot)
 	if rank < 1:
 		_reject(peer_id, "Ability is locked")
@@ -390,6 +391,7 @@ func _server_level_ability(peer_id: int, unit_id: int, slot: int) -> void:
 	if ability == null:
 		_reject(peer_id, "Unknown ability")
 		return
+	ability = VampireSubclasses.resolved_ability(unit, ability)
 	var rank: int = _rank_of(unit, slot)
 	if rank >= ability.max_rank:
 		_reject(peer_id, "%s is max rank" % ability.display_name)
@@ -611,6 +613,8 @@ func _cast_shadow_strike(unit: UnitController, ability: AbilityData, rank: int, 
 		if grid_manager != null and grid_manager.has_building_at(cell):
 			var building_id: int = grid_manager.get_building_id_at(cell)
 			_damage_building(unit, building_id, damage, 1.0)
+			if building_manager != null:
+				combat_manager_plague_building(unit, building_id)
 			pos = next
 			hit = true
 			break
@@ -622,6 +626,7 @@ func _cast_shadow_strike(unit: UnitController, ability: AbilityData, rank: int, 
 					combat_manager.apply_unit_damage(
 						enemy, damage, unit.owner_peer_id, unit.unit_id, true, 0.0, 0.0
 					)
+					combat_manager.apply_necro_plague_unit(unit, enemy)
 					pos = next
 					hit = true
 					break
@@ -633,6 +638,7 @@ func _cast_shadow_strike(unit: UnitController, ability: AbilityData, rank: int, 
 		traveled += step
 	unit.global_position = Vector3(pos.x, unit.collision_radius + 0.7, pos.z)
 	unit.publish_net_state()
+	unit.grant_ambush_window()
 	_broadcast_vfx("shadow_strike", unit.global_position, pos, 1.0, 0.3)
 	return true
 
@@ -650,6 +656,7 @@ func _cast_sanguine_cleave(unit: UnitController, ability: AbilityData, rank: int
 			dealt += combat_manager.apply_unit_damage(
 				enemy, damage, unit.owner_peer_id, unit.unit_id, true, 0.0, 0.0
 			)
+			combat_manager.apply_necro_plague_unit(unit, enemy)
 	if building_manager != null:
 		for record_variant: Variant in building_manager.get_all_records():
 			var record: Dictionary = record_variant
@@ -661,6 +668,8 @@ func _cast_sanguine_cleave(unit: UnitController, ability: AbilityData, rank: int
 			if building.distance_to_unit(unit.global_position) > ability.radius:
 				continue
 			dealt += _damage_building(unit, building.building_id, damage, ability.building_damage_mult)
+			if combat_manager != null:
+				combat_manager.apply_necro_plague_building(unit, building)
 	if heal_ratio > 0.0 and dealt > 0.0:
 		unit.hp = minf(unit.max_hp, unit.hp + dealt * heal_ratio)
 	_broadcast_vfx("cleave", unit.global_position, unit.global_position, ability.radius, 0.4)
@@ -945,6 +954,8 @@ func _tick_buffs(delta: float) -> void:
 				_set_flag(unit, BuffFlag.ROOTED)
 				unit.command_stop()
 			if float(buff.get("mist_left", 0.0)) <= 0.0:
+				if (unit.buff_flags & BuffFlag.ETHEREAL_MIST) != 0:
+					unit.grant_ambush_window()
 				_clear_flag(unit, BuffFlag.ETHEREAL_MIST)
 				buff.erase("mist_dr")
 			if float(buff.get("frenzy_left", 0.0)) <= 0.0:
@@ -1196,6 +1207,15 @@ func _ability_for_slot(unit: UnitController, slot: int) -> AbilityData:
 	if stats == null or slot < 0 or slot >= stats.ability_ids.size():
 		return null
 	return GameDatabase.get_ability(stats.ability_ids[slot])
+
+
+func combat_manager_plague_building(unit: UnitController, building_id: int) -> void:
+	if combat_manager == null or building_manager == null:
+		return
+	var building: BuildingEntity = building_manager.get_building(building_id)
+	if building == null:
+		return
+	combat_manager.apply_necro_plague_building(unit, building)
 
 
 func _rank_of(unit: UnitController, slot: int) -> int:

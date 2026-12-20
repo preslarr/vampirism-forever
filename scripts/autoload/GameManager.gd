@@ -313,6 +313,25 @@ func rpc_request_team_change(team: int) -> void:
 
 
 @rpc("any_peer", "call_local", "reliable")
+func rpc_request_vampire_subclass(subclass_id: String) -> void:
+	if not multiplayer.is_server():
+		return
+	var sender_id: int = multiplayer.get_remote_sender_id()
+	if sender_id == 0:
+		sender_id = 1
+	if match_state != MatchState.LOBBY or lobby_locked:
+		return
+	if not VampireSubclasses.is_valid(subclass_id):
+		return
+	if not players.has(sender_id):
+		return
+	var entry: Dictionary = players[sender_id]
+	entry["vampire_subclass"] = VampireSubclasses.normalize(subclass_id)
+	players[sender_id] = entry
+	_broadcast_lobby()
+
+
+@rpc("any_peer", "call_local", "reliable")
 func rpc_request_add_bot(preference: int) -> void:
 	if not multiplayer.is_server():
 		return
@@ -504,6 +523,7 @@ func _add_player(peer_id: int, player_name: String) -> void:
 		"preference": TeamPreference.AUTO,
 		"team": -1,
 		"is_bot": false,
+		"vampire_subclass": VampireSubclasses.DEFAULT_ID,
 	}
 
 
@@ -513,13 +533,34 @@ func _add_bot(preference: int) -> void:
 	var bot_name: String = "Human Bot %d" % bot_index
 	if preference == TeamPreference.VAMPIRE:
 		bot_name = "Vampire Bot %d" % bot_index
+	var subclass_id: String = VampireSubclasses.DEFAULT_ID
+	if preference == TeamPreference.VAMPIRE:
+		subclass_id = VampireSubclasses.cycle_id(_vampire_bot_count())
 	players[bot_id] = {
 		"peer_id": bot_id,
 		"name": _sanitize_name(bot_name),
 		"preference": preference,
 		"team": -1,
 		"is_bot": true,
+		"vampire_subclass": subclass_id,
 	}
+
+
+func vampire_subclass_of(peer_id: int) -> String:
+	if players.has(peer_id):
+		return VampireSubclasses.normalize(
+			str((players[peer_id] as Dictionary).get("vampire_subclass", VampireSubclasses.DEFAULT_ID))
+		)
+	return VampireSubclasses.DEFAULT_ID
+
+
+func _vampire_bot_count() -> int:
+	var count: int = 0
+	for key: Variant in players.keys():
+		var entry: Dictionary = players[key]
+		if bool(entry.get("is_bot", false)) and int(entry.get("preference", TeamPreference.AUTO)) == TeamPreference.VAMPIRE:
+			count += 1
+	return count
 
 
 func _allocate_bot_id() -> int:
@@ -554,6 +595,7 @@ func _normalize_players(raw: Variant) -> Dictionary:
 		entry["preference"] = int(entry.get("preference", TeamPreference.AUTO))
 		entry["team"] = int(entry.get("team", -1))
 		entry["is_bot"] = bool(entry.get("is_bot", peer_id < 0))
+		entry["vampire_subclass"] = VampireSubclasses.normalize(str(entry.get("vampire_subclass", VampireSubclasses.DEFAULT_ID)))
 		normalized[peer_id] = entry
 	return normalized
 
@@ -736,6 +778,11 @@ func _spawn_unit(
 	invuln_sec: float,
 	snapshot: Dictionary
 ) -> void:
+	var subclass_id: String = VampireSubclasses.DEFAULT_ID
+	if players.has(peer_id):
+		subclass_id = VampireSubclasses.normalize(
+			str((players[peer_id] as Dictionary).get("vampire_subclass", VampireSubclasses.DEFAULT_ID))
+		)
 	var data: Dictionary = {
 		"owner_peer_id": peer_id,
 		"unit_id": allocate_unit_id(),
@@ -743,6 +790,7 @@ func _spawn_unit(
 		"position": spawn_pos,
 		"invuln_sec": invuln_sec,
 		"snapshot": snapshot,
+		"vampire_subclass": subclass_id,
 	}
 	spawner.spawn(data)
 
@@ -1159,6 +1207,9 @@ func _refresh_scoreboard_teams() -> void:
 			continue
 		var row: Dictionary = scoreboard[peer_id]
 		row["team"] = int((players[peer_id] as Dictionary).get("team", Team.HUMAN))
+		row["vampire_subclass"] = VampireSubclasses.normalize(
+			str((players[peer_id] as Dictionary).get("vampire_subclass", VampireSubclasses.DEFAULT_ID))
+		)
 		scoreboard[peer_id] = row
 
 
@@ -1169,15 +1220,18 @@ func _ensure_score_row(peer_id: int) -> void:
 		return
 	var player_name: String = "Player"
 	var team: int = Team.HUMAN
+	var subclass_id: String = VampireSubclasses.DEFAULT_ID
 	if players.has(peer_id):
 		var entry: Dictionary = players[peer_id]
 		player_name = str(entry.get("name", "Player"))
 		var assigned_team: int = int(entry.get("team", Team.HUMAN))
 		if assigned_team == Team.HUMAN or assigned_team == Team.VAMPIRE:
 			team = assigned_team
+		subclass_id = VampireSubclasses.normalize(str(entry.get("vampire_subclass", VampireSubclasses.DEFAULT_ID)))
 	scoreboard[peer_id] = {
 		"name": player_name,
 		"team": team,
+		"vampire_subclass": subclass_id,
 		"kills": 0,
 		"conversions": 0,
 		"buildings_destroyed": 0,

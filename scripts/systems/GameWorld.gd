@@ -14,6 +14,7 @@ const STARTER_HOTKEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, K
 @onready var ability_manager: AbilityManager = $Systems/AbilityManager
 @onready var fog_manager: FogOfWarManager = $Systems/FogOfWarManager
 @onready var bot_manager: BotManager = $Systems/BotManager
+@onready var day_night_manager: DayNightManager = $Systems/DayNightManager
 @onready var units_root: Node3D = $Units
 @onready var buildings_root: Node3D = $Buildings
 @onready var wards_root: Node3D = $Wards
@@ -42,6 +43,8 @@ var _fog_started: bool = false
 
 func _ready() -> void:
 	_configure_environment()
+	if day_night_manager != null:
+		day_night_manager.bind_world(self)
 	_configure_ui()
 	_configure_spawner()
 	var cells: PackedByteArray = blueprint.build_cells()
@@ -110,6 +113,8 @@ func _ready() -> void:
 		ability_manager.begin_sandbox()
 		fog_manager.begin_sandbox()
 		bot_manager.begin_match()
+		if day_night_manager != null:
+			day_night_manager.begin_match()
 		if camera_rig.has_method("set_follow_target"):
 			camera_rig.call("set_follow_target", selected_unit)
 	_refresh_hud_selection()
@@ -725,6 +730,8 @@ func _on_match_state_updated(state: int, _timer: float, _winner_team: int) -> vo
 			_fog_started = true
 		if bot_manager != null:
 			bot_manager.begin_match()
+		if day_night_manager != null:
+			day_night_manager.begin_match()
 	if state == GameManager.MatchState.HUNT or state == GameManager.MatchState.MATCH_OVER:
 		grid_manager.open_sanctum_gates()
 	_refresh_hud_selection()

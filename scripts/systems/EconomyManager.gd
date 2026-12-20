@@ -807,12 +807,9 @@ func _vampire_unit_for_peer(peer_id: int) -> UnitController:
 	var units_root: Node = world.get_node_or_null("Units")
 	if units_root == null:
 		return null
-	var named: UnitController = units_root.get_node_or_null("Unit_%d" % peer_id) as UnitController
-	if named != null and (named.role_id == "elder_vampire" or named.role_id == "familiar"):
-		return named
 	for child: Node in units_root.get_children():
 		var unit: UnitController = child as UnitController
-		if unit == null or unit.owner_peer_id != peer_id:
+		if unit == null or not unit.is_alive or unit.owner_peer_id != peer_id:
 			continue
 		if unit.role_id == "elder_vampire" or unit.role_id == "familiar":
 			return unit

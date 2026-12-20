@@ -49,8 +49,12 @@ var _armory_buttons: Dictionary = {}
 var _toast_label: Label = null
 var _toast_left: float = 0.0
 var _countdown_label: Label = null
+var _cycle_label: Label = null
+var _cycle_banner: Label = null
+var _cycle_banner_left: float = 0.0
 var _top_bar: PanelContainer = null
 var _bottom_bar: PanelContainer = null
+var _day_night: DayNightManager = null
 
 
 func _ready() -> void:
@@ -59,6 +63,7 @@ func _ready() -> void:
 	_build_ui()
 	GameManager.match_state_updated.connect(_on_match_state_updated)
 	GameManager.headstart_countdown.connect(_on_headstart_countdown)
+	_bind_day_night()
 	_refresh()
 
 
@@ -93,6 +98,10 @@ func _process(delta: float) -> void:
 		_toast_left -= delta
 		if _toast_left <= 0.0 and _toast_label != null:
 			_toast_label.visible = false
+	if _cycle_banner_left > 0.0:
+		_cycle_banner_left -= delta
+		if _cycle_banner_left <= 0.0 and _cycle_banner != null:
+			_cycle_banner.visible = false
 
 
 func _build_ui() -> void:
@@ -108,6 +117,10 @@ func _build_ui() -> void:
 
 	_phase_label = _make_label("LOADING", 18)
 	top_row.add_child(_phase_label)
+
+	_cycle_label = _make_label("", 15)
+	_cycle_label.modulate = Color(0.82, 0.78, 0.72)
+	top_row.add_child(_cycle_label)
 
 	_alive_label = _make_label("Humans 0    Vampires 0", 16)
 	top_row.add_child(_alive_label)
@@ -282,6 +295,20 @@ func _build_ui() -> void:
 	_countdown_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_countdown_label)
 
+	_cycle_banner = Label.new()
+	_cycle_banner.visible = false
+	_cycle_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_cycle_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_cycle_banner.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_cycle_banner.offset_left = -280.0
+	_cycle_banner.offset_right = 280.0
+	_cycle_banner.offset_top = 72.0
+	_cycle_banner.offset_bottom = 124.0
+	_cycle_banner.add_theme_font_size_override("font_size", 28)
+	_cycle_banner.add_theme_color_override("font_color", Color(1.0, 0.38, 0.34))
+	_cycle_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_cycle_banner)
+
 	var minimap_scene: PackedScene = load("res://scenes/ui/Minimap.tscn") as PackedScene
 	if minimap_scene != null:
 		var minimap: Control = minimap_scene.instantiate() as Control
@@ -295,6 +322,7 @@ func _build_ui() -> void:
 
 func _refresh() -> void:
 	_phase_label.text = _phase_text()
+	_refresh_cycle_indicator()
 	_alive_label.text = "Humans %d    Vampires %d" % [_count_alive(GameManager.Team.HUMAN), _count_alive(GameManager.Team.VAMPIRE)]
 	_resource_label.text = "Lumber %d    Gold %d" % [GameManager.local_lumber, GameManager.local_gold]
 	if OS.is_debug_build() and (not NetworkManager.has_active_peer() or multiplayer.is_server()):
@@ -617,7 +645,70 @@ func _owned_role_alive(role_id: String) -> bool:
 	return false
 
 
+func _bind_day_night() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	_day_night = world.get_node_or_null("Systems/DayNightManager") as DayNightManager
+	if _day_night == null:
+		return
+	if not _day_night.cycle_updated.is_connected(_on_cycle_updated):
+		_day_night.cycle_updated.connect(_on_cycle_updated)
+	if not _day_night.blood_moon_started.is_connected(_on_blood_moon_started):
+		_day_night.blood_moon_started.connect(_on_blood_moon_started)
+	if not _day_night.blood_moon_ended.is_connected(_on_blood_moon_ended):
+		_day_night.blood_moon_ended.connect(_on_blood_moon_ended)
+	if not _day_night.warning_started.is_connected(_on_warning_started):
+		_day_night.warning_started.connect(_on_warning_started)
+
+
+func _refresh_cycle_indicator() -> void:
+	if _cycle_label == null:
+		return
+	if _day_night == null:
+		_bind_day_night()
+	if _day_night == null or not _day_night.is_cycle_running():
+		_cycle_label.text = ""
+		_cycle_label.visible = false
+		return
+	_cycle_label.visible = true
+	if _day_night.is_blood_moon:
+		_cycle_label.text = "BLOOD MOON: %s" % _format_clock(_day_night.time_remaining, true)
+		_cycle_label.modulate = Color(1.0, 0.38, 0.34)
+	elif _day_night.phase == DayNightManager.CyclePhase.WARNING:
+		_cycle_label.text = "BLOOD MOON IN %s" % _format_clock(_day_night.time_remaining, true)
+		_cycle_label.modulate = Color(1.0, 0.62, 0.42)
+	else:
+		_cycle_label.text = "NIGHT  ·  MOON IN %s" % _format_clock(_day_night.time_remaining + DayNightManager.WARNING_SEC, true)
+		_cycle_label.modulate = Color(0.82, 0.78, 0.72)
+
+
+func _show_cycle_banner(message: String) -> void:
+	if _cycle_banner == null:
+		return
+	_cycle_banner.text = message
+	_cycle_banner.visible = true
+	_cycle_banner_left = 3.2
+
+
+func _on_cycle_updated(_phase: int, _is_blood_moon: bool, _time_remaining: float, _hunt_elapsed: float) -> void:
+	_refresh_cycle_indicator()
+
+
+func _on_blood_moon_started() -> void:
+	_show_cycle_banner("BLOOD MOON RISES")
+
+
+func _on_blood_moon_ended() -> void:
+	_show_cycle_banner("THE BLOOD MOON SUBSIDES")
+
+
+func _on_warning_started() -> void:
+	_show_cycle_banner("THE BLOOD MOON APPROACHES")
+
+
 func _on_match_state_updated(_state: int, _timer: float, _winner_team: int) -> void:
+	_bind_day_night()
 	_refresh()
 
 

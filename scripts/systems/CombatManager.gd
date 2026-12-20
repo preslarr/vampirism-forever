@@ -49,6 +49,13 @@ func mitigate(raw_damage: float, armor: float) -> float:
 	return maxf(1.0, raw_damage * (100.0 / (100.0 + ARMOR_SCALE * armor)))
 
 
+func blood_moon_siege_mult(attacker: UnitController) -> float:
+	var day_night: DayNightManager = _day_night_manager()
+	if day_night == null:
+		return 1.0
+	return day_night.siege_multiplier_for(attacker)
+
+
 func find_unit(unit_id: int) -> UnitController:
 	var units_root: Node = _units_root()
 	if units_root == null:
@@ -320,8 +327,9 @@ func _resolve_building_hit(
 	var armor: float = 0.0
 	if data != null:
 		armor = data.armor
-	var final_damage: float = mitigate(raw_damage, armor)
 	var attacker: UnitController = find_unit(attacker_unit_id)
+	var adjusted_raw: float = raw_damage * blood_moon_siege_mult(attacker)
+	var final_damage: float = mitigate(adjusted_raw, armor)
 	var result: Dictionary = building_manager.server_apply_combat_damage(
 		building_id,
 		final_damage,
@@ -701,6 +709,16 @@ func _broadcast_melee_hit(attacker: UnitController, world_pos: Vector3) -> void:
 	if absf(pitch - 1.0) < 0.05:
 		return
 	AudioDirector.broadcast_world(str(spec.get("spawn_sfx", AudioDirector.SFX_MELEE_HIT)), world_pos)
+
+
+func _day_night_manager() -> DayNightManager:
+	var world: Node = get_tree().current_scene
+	if world == null or world.get_node_or_null("Systems/DayNightManager") == null:
+		var parent_world: Node = get_parent().get_parent() if get_parent() != null else null
+		world = parent_world
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/DayNightManager") as DayNightManager
 
 
 func _is_authority() -> bool:

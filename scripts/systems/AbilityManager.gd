@@ -887,6 +887,7 @@ func _damage_building(attacker: UnitController, building_id: int, raw_damage: fl
 	var raw: float = raw_damage * mult
 	if attacker.team == GameManager.Team.VAMPIRE:
 		raw *= attacker.siege_mult
+		raw *= combat_manager.blood_moon_siege_mult(attacker)
 	var final_damage: float = combat_manager.mitigate(raw, armor)
 	var result: Dictionary = building_manager.server_apply_combat_damage(
 		building_id,

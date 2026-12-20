@@ -437,6 +437,7 @@ func rpc_client_world_ready() -> void:
 	ready_peers[sender_id] = true
 	_send_building_snapshot(sender_id)
 	_send_economy_snapshot(sender_id)
+	_send_cycle_snapshot(sender_id)
 	_try_begin_headstart(false)
 
 
@@ -687,6 +688,7 @@ func _try_begin_headstart(from_timeout: bool) -> void:
 	_begin_ability_match()
 	_begin_fog_match()
 	_begin_bot_match()
+	_begin_day_night_match()
 	if not _spawn_match_units():
 		return
 	_spawned_match_units = true
@@ -1004,6 +1006,24 @@ func _begin_bot_match() -> void:
 	var bot_manager: BotManager = world.get_node_or_null("Systems/BotManager") as BotManager
 	if bot_manager != null:
 		bot_manager.begin_match()
+
+
+func _begin_day_night_match() -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var day_night: DayNightManager = world.get_node_or_null("Systems/DayNightManager") as DayNightManager
+	if day_night != null:
+		day_night.begin_match()
+
+
+func _send_cycle_snapshot(peer_id: int) -> void:
+	var world: Node = get_tree().current_scene
+	if world == null:
+		return
+	var day_night: DayNightManager = world.get_node_or_null("Systems/DayNightManager") as DayNightManager
+	if day_night != null:
+		day_night.send_snapshot_to(peer_id)
 
 
 func _send_building_snapshot(peer_id: int) -> void:

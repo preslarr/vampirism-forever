@@ -216,6 +216,12 @@ func team_has_vision(team: int, world_pos: Vector3) -> bool:
 	return _grid_covers(grid, world_pos)
 
 
+func effective_vision_radius(unit: UnitController) -> float:
+	if unit == null:
+		return 0.0
+	return _unit_vision_radius(unit)
+
+
 func team_can_see_unit(viewer_team: int, unit: UnitController) -> bool:
 	if unit == null or not unit.is_alive:
 		return false
@@ -631,6 +637,9 @@ func _unit_vision_radius(unit: UnitController) -> float:
 		radius += BLOOD_SCENT_VISION
 	elif ability_manager != null and ability_manager.has_blood_scent(unit):
 		radius += BLOOD_SCENT_VISION
+	var day_night: DayNightManager = _day_night_manager()
+	if day_night != null:
+		radius += day_night.vision_bonus_for(unit)
 	return radius
 
 
@@ -756,6 +765,13 @@ func _bind_fog_texture() -> void:
 	if fog_image_texture == null:
 		return
 	RenderingServer.global_shader_parameter_set("fog_tex", fog_image_texture)
+
+
+func _day_night_manager() -> DayNightManager:
+	var world: Node = _world_node()
+	if world == null:
+		return null
+	return world.get_node_or_null("Systems/DayNightManager") as DayNightManager
 
 
 func _world_node() -> Node:

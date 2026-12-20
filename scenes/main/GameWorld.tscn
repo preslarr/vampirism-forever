@@ -1,4 +1,4 @@
-[gd_scene load_steps=15 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://scripts/systems/GameWorld.gd" id="1"]
 [ext_resource type="Script" path="res://scripts/camera/IsometricCamera.gd" id="2"]
@@ -14,6 +14,7 @@
 [ext_resource type="Script" path="res://scripts/systems/AbilityManager.gd" id="12"]
 [ext_resource type="Script" path="res://scripts/systems/FogOfWarManager.gd" id="13"]
 [ext_resource type="Script" path="res://scripts/systems/BotManager.gd" id="14"]
+[ext_resource type="Script" path="res://scripts/systems/DayNightManager.gd" id="15"]
 
 [node name="GameWorld" type="Node3D"]
 script = ExtResource("1")
@@ -56,6 +57,9 @@ script = ExtResource("13")
 
 [node name="BotManager" type="Node" parent="Systems"]
 script = ExtResource("14")
+
+[node name="DayNightManager" type="Node" parent="Systems"]
+script = ExtResource("15")
 
 [node name="Units" type="Node3D" parent="."]
 

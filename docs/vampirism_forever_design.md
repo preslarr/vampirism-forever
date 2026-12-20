@@ -454,7 +454,9 @@ GameWorld (Node3D, GameWorld.gd)
 │   ├── EconomyManager (EconomyManager.gd)
 │   ├── CombatManager (CombatManager.gd)
 │   ├── AbilityManager (AbilityManager.gd)
-│   └── FogOfWarManager (FogOfWarManager.gd)
+│   ├── FogOfWarManager (FogOfWarManager.gd)
+│   ├── BotManager (BotManager.gd)
+│   └── DayNightManager (DayNightManager.gd)
 ├── Units (Node3D)                 # Spawned via UnitSpawner (MultiplayerSpawner)
 ├── UnitSpawner (MultiplayerSpawner)
 ├── Buildings (Node3D)             # Synced via BuildingManager RPCs (deterministic "Bldg_<id>")
@@ -620,7 +622,9 @@ res://
     │   ├── EconomyManager.gd
     │   ├── CombatManager.gd
     │   ├── AbilityManager.gd
-    │   └── FogOfWarManager.gd
+    │   ├── FogOfWarManager.gd
+    │   ├── BotManager.gd
+    │   └── DayNightManager.gd
     ├── entities/
     │   ├── UnitController.gd
     │   └── BuildingEntity.gd
@@ -917,6 +921,6 @@ var bonus_per_rank: float = 0.0
 
 ### 10.2 Post-MVP Expansion Ideas (Only After Slice 9 Is Shipped)
 * **Vampire Sub-Classes:** Pick between *Blood Lord* (bruiser/siege), *Shadow Stalker* (assassin/stealth), and *Necro-Alchemist* (summoner/support) in the Lobby.
-* **Day / Night Blood Moon Cycle:** Every 3 minutes, a 45-second Blood Moon increases Vampire vision and siege damage, pushing matches toward decisive climaxes.
+* **Day / Night Blood Moon Cycle:** Every 3 minutes of Hunt time, a 15-second warning precedes a 45-second Blood Moon that increases Elder Vampire and Familiar vision and siege damage, pushing matches toward decisive climaxes. Cycle state is server-authoritative (`DayNightManager`) and paused outside `HUNT`.
 * **AI Bots:** Simple behavior-tree bots for filling empty Human or Familiar slots in 2–3 player friend games.
 * **Second Handcrafted Map:** Add a second `MapBlueprint` selectable in Lobby (e.g., *Sunken Crypt* with dual-choke mega-pockets and river shortcuts).
